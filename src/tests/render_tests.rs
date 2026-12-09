@@ -391,7 +391,7 @@ fn walls_at_a_glancing_angle_filter_across_with_several_taps() {
     g.player.angle = 0.0;
     g.render_view(crate::render::STAGE_WALLS);
     let taps: Vec<u32> = g.cols.iter().map(|c| 1 << c.taps_log2).collect();
-    assert!(taps.iter().all(|&t| t <= 8), "at most 8 taps");
+    assert!(taps.iter().all(|&t| t <= 4), "at most 4 taps");
     assert!(taps.iter().any(|&t| t >= 4), "edge-on walls should take several taps: {:?}", &taps[..16]);
     assert_eq!(taps[g.fb_w / 2], 1, "the wall straight ahead faces the camera");
 }
