@@ -277,3 +277,38 @@ fn rendering_works_from_inside_every_level() {
         }
     }
 }
+
+#[test]
+fn the_cached_wall_column_matches_a_full_bilinear_fetch_per_pixel() {
+    // The wall loop reuses each texel row's horizontal blend down a column;
+    // it must give exactly what fetching all four texels at every row does.
+    // Walk up to a wall so columns are magnified (many rows per texel), and
+    // back off so they are minified too.
+    use crate::color::{fetch_col, shade4};
+    let (mut checked, mut close, mut far) = (0, 0, 0);
+    // Level 1's spawn at (1.5, 1.5) has walls half a cell away to the north
+    // and west (magnified) and a long open run to the east (minified).
+    for angle in [1.5 * std::f64::consts::PI, std::f64::consts::PI, 0.0, 0.3] {
+        let mut g = new_game();
+        g.set_scale(2);
+        g.load_level(0);
+        g.show_intro = false;
+        g.player.x = 1.5;
+        g.player.y = 1.5;
+        g.player.angle = angle;
+        g.render_view(crate::render::STAGE_WALLS);
+        for (x, c) in g.cols.iter().enumerate().step_by(37) {
+            let mut band = vec![0u32; g.fb_w * g.fb_h];
+            c.draw(&mut band, g.fb_w, x, 0, c.top, c.bot);
+            close += (c.dv < crate::color::FP_ONE / 4) as usize;
+            far += (c.dv >= crate::color::FP_ONE / 2) as usize;
+            for (i, y) in (c.top..=c.bot).enumerate() {
+                let want = shade4(fetch_col(c.tex, c.bits, c.x0, c.x1, c.wu, c.v_top + i as i64 * c.dv), &c.lit);
+                assert_eq!(band[y as usize * g.fb_w + x], want, "column {x}, row {y}");
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 10_000, "only {checked} pixels compared");
+    assert!(close > 0 && far > 0, "want both magnified ({close}) and minified ({far}) columns");
+}

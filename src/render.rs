@@ -51,22 +51,56 @@ pub const STAGE_ALL: u8 = 7;
 #[derive(Clone, Copy)]
 pub struct WallCol {
     /// First and last framebuffer rows of the band (inclusive, clipped).
-    top: i32,
-    bot: i32,
-    tex: &'static [u32],
-    bits: u32,
-    x0: usize,
-    x1: usize,
-    wu: u32,
+    pub(crate) top: i32,
+    pub(crate) bot: i32,
+    pub(crate) tex: &'static [u32],
+    pub(crate) bits: u32,
+    pub(crate) x0: usize,
+    pub(crate) x1: usize,
+    pub(crate) wu: u32,
     /// Texture V at row `top` and its step per row, fixed point.
-    v_top: i64,
-    dv: i64,
-    lit: Lit,
+    pub(crate) v_top: i64,
+    pub(crate) dv: i64,
+    pub(crate) lit: Lit,
 }
 
 impl WallCol {
     pub const EMPTY: WallCol =
         WallCol { top: 0, bot: -1, tex: &[], bits: 0, x0: 0, x1: 0, wu: 0, v_top: 0, dv: 0, lit: Lit { k: [0; 3], ke: 0, add: [0; 3] } };
+
+    /// Paint rows `a..=b` of this column into column `x` of `band` (rows
+    /// from `y0`, `w` pixels wide). Equal, pixel for pixel, to
+    /// [`fetch_col`] + [`shade4`] at each row, just cheaper.
+    #[inline(always)]
+    pub(crate) fn draw(&self, band: &mut [u32], w: usize, x: usize, y0: usize, a: i32, b: i32) {
+        let c = self;
+        let mut v = c.v_top + (a - c.top) as i64 * c.dv;
+        let mut idx = (a as usize - y0) * w + x;
+        // The texel pair across is fixed down the column, so each texel
+        // row's horizontal blend is fetched once and reused for every pixel
+        // until V moves on to the next row. Up close that is many pixels per
+        // row.
+        let (m, mask) = (c.tex.len().wrapping_sub(1), (1i64 << c.bits) - 1);
+        let (x0, x1) = (c.x0 & mask as usize, c.x1 & mask as usize);
+        let row = |tv: i64| {
+            let r = ((tv & mask) as usize) << c.bits;
+            hblend(c.tex[(r + x0) & m], c.tex[(r + x1) & m], c.wu)
+        };
+        let mut cur = v >> FP_BITS;
+        let (mut r0, mut r1) = (row(cur), row(cur + 1));
+        for _ in a..=b {
+            let tv = v >> FP_BITS;
+            if tv != cur {
+                r0 = if tv == cur + 1 { r1 } else { row(tv) };
+                r1 = row(tv + 1);
+                cur = tv;
+            }
+            let wv = ((v >> (FP_BITS - 8)) & 0xFF) as u32;
+            band[idx] = shade4(vblend(r0, r1, wv), &c.lit);
+            v += c.dv;
+            idx += w;
+        }
+    }
 }
 
 /// Everything a band needs to render, fixed for the frame.
@@ -137,13 +171,7 @@ impl View<'_> {
                 if a > b {
                     continue;
                 }
-                let mut v = c.v_top + (a - c.top) as i64 * c.dv;
-                let mut idx = (a as usize - y0) * w + x;
-                for _ in a..=b {
-                    band[idx] = shade4(fetch_col(c.tex, c.bits, c.x0, c.x1, c.wu, v), &c.lit);
-                    v += c.dv;
-                    idx += w;
-                }
+                c.draw(band, w, x, y0, a, b);
             }
         }
         if stages & STAGE_FLATS != 0 {
