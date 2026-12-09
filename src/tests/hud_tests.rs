@@ -357,3 +357,42 @@ fn the_restart_prompt_blinks() {
     off.draw_game_over_overlay();
     assert_ne!(on.pixels, off.pixels);
 }
+
+/// One row (0 = top) of a small-font glyph, as three booleans.
+fn glyph_row(g: u16, row: u32) -> [bool; 3] {
+    std::array::from_fn(|c| g & (1 << (14 - (row * 3 + c as u32))) != 0)
+}
+
+#[test]
+fn symmetric_letters_and_digits_are_drawn_symmetric() {
+    // A one-bit slip in the table once left O and 0 with a notch in the
+    // side (reading as C) and broke 8; these shapes are all mirror images
+    // of themselves.
+    use crate::hud::{ALPHA_GLYPH, DIGIT_GLYPH};
+    let check = |name: char, g: u16| {
+        for row in 0..5 {
+            let r = glyph_row(g, row);
+            assert_eq!(r[0], r[2], "{name}: row {row} is lopsided");
+        }
+    };
+    for ch in "AHIMOTUVWXY".chars() {
+        check(ch, ALPHA_GLYPH[(ch as u8 - b'A') as usize]);
+    }
+    for d in ['0', '8'] {
+        check(d, DIGIT_GLYPH[(d as u8 - b'0') as usize]);
+    }
+}
+
+#[test]
+fn every_glyph_is_distinct_and_n_is_not_d() {
+    use crate::hud::{ALPHA_GLYPH, DIGIT_GLYPH};
+    let mut seen = std::collections::HashMap::new();
+    for (i, &g) in ALPHA_GLYPH.iter().enumerate() {
+        assert!(seen.insert(g, (b'A' + i as u8) as char).is_none(), "{} repeats a glyph", (b'A' + i as u8) as char);
+    }
+    let mut digits = std::collections::HashSet::new();
+    assert!(DIGIT_GLYPH.iter().all(|g| digits.insert(*g)), "two digits share a glyph");
+    // N stands on two legs; the broken one curled its foot like a D.
+    let n = ALPHA_GLYPH[(b'N' - b'A') as usize];
+    assert_eq!(glyph_row(n, 4), [true, false, true], "N's bottom row");
+}
