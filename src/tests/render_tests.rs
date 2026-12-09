@@ -312,3 +312,62 @@ fn the_cached_wall_column_matches_a_full_bilinear_fetch_per_pixel() {
     assert!(checked > 10_000, "only {checked} pixels compared");
     assert!(close > 0 && far > 0, "want both magnified ({close}) and minified ({far}) columns");
 }
+
+#[test]
+fn a_wall_covers_exactly_its_projected_height_edges_included() {
+    // Whole rows plus the partly covered ends add up to the true height
+    // h / depth, not a height rounded to whole pixels; that is what keeps
+    // wall edges from crawling a pixel at a time.
+    let mut g = new_game();
+    g.load_level(0);
+    g.show_intro = false;
+    let h = SCREEN_H as f64;
+    let mut checked = 0;
+    for step in 0..40 {
+        g.player.x = 1.5 + step as f64 * 0.137;
+        g.player.y = 1.5;
+        g.player.angle = 0.2 + step as f64 * 0.05;
+        g.render_view(crate::render::STAGE_WALLS);
+        for (x, c) in g.cols.iter().enumerate() {
+            let want = h / g.depth[x];
+            if want >= h - 2.0 {
+                continue; // clipped by the screen
+            }
+            let whole = (c.bot - c.top + 1) as f64;
+            let ends: f64 = c.edges.iter().map(|e| e.cov as f64 / 256.0).sum();
+            assert!((whole + ends - want).abs() <= 1.0 / 256.0 + 1e-9, "column {x}: {whole} + {ends} rows vs {want}");
+            for e in c.edges.iter().filter(|e| e.cov > 0) {
+                assert!(e.row == c.top - 1 || e.row == c.bot + 1, "an edge sits just outside the whole rows");
+            }
+            checked += 1;
+        }
+    }
+    assert!(checked > 10_000);
+}
+
+#[test]
+fn a_wall_end_blends_the_wall_into_what_is_behind_it() {
+    // The partly covered row at a wall's top is the ceiling's colour mixed
+    // with the wall's, in proportion to coverage.
+    let mut g = new_game();
+    g.load_level(0);
+    g.show_intro = false;
+    g.player.angle = 0.3;
+    g.update_lighting();
+    g.render_view(crate::render::STAGE_ALL);
+    let with_edges = g.pixels.clone();
+    let mut blended = 0;
+    for (x, c) in g.cols.iter().enumerate() {
+        let e = c.edges[0];
+        if e.cov == 0 || e.cov == 256 {
+            continue;
+        }
+        let px = with_edges[e.row as usize * SCREEN_W + x];
+        let wall = crate::color::shade4(crate::color::fetch_col(c.tex, c.bits, c.x0, c.x1, c.wu, e.v), &c.lit);
+        assert_ne!(px, 0, "edge pixel left unpainted");
+        if px != wall {
+            blended += 1;
+        }
+    }
+    assert!(blended > 0, "some wall tops should be blended into the sky or ceiling");
+}
