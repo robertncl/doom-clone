@@ -19,6 +19,7 @@ use crate::color::*;
 use crate::constants::*;
 use crate::game::Game;
 use crate::lighting::*;
+use crate::pool::Pool;
 use crate::sprites::Item;
 use crate::textures::*;
 use std::sync::{Mutex, OnceLock};
@@ -506,12 +507,16 @@ impl Game {
         let rows = BAND_ROWS * self.scale;
         let bands = self.pixels.chunks_mut(rows * w).enumerate();
         if self.threads <= 1 {
+            self.pool = None;
             for (i, band) in bands {
                 view.render_band(band, i * rows, stages);
             }
         } else {
             // Threads pull bands from a shared queue, so a cheap band of sky
             // doesn't leave a thread idle while another grinds through walls.
+            if self.pool.as_ref().map_or(true, |p| p.threads() != self.threads) {
+                self.pool = Some(Pool::new(self.threads));
+            }
             let queue = Mutex::new(bands);
             let work = || loop {
                 let next = queue.lock().unwrap_or_else(|e| e.into_inner()).next();
@@ -520,12 +525,7 @@ impl Game {
                     None => break,
                 }
             };
-            std::thread::scope(|s| {
-                for _ in 1..self.threads {
-                    s.spawn(work);
-                }
-                work();
-            });
+            self.pool.as_ref().expect("pool started above").run(&work);
         }
     }
 
@@ -551,6 +551,10 @@ impl Game {
     }
 
     pub fn render_frame(&mut self) {
+        // Helpers take a while to wake; let that overlap lighting and casting.
+        if let Some(p) = self.pool.as_ref().filter(|p| p.threads() == self.threads) {
+            p.wake();
+        }
         self.update_lighting();
         self.render_view(STAGE_ALL);
         self.draw_overlay();

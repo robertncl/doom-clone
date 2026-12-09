@@ -51,6 +51,9 @@ pub struct Game {
     pub fb_h: usize,
     /// Threads the view is rendered on (1 = everything on the caller's).
     pub threads: usize,
+    /// Render helpers, started on the first multi-threaded frame and kept
+    /// for the next (restarted if `threads` changes).
+    pub(crate) pool: Option<crate::pool::Pool>,
     pub pixels: Vec<u32>,
     pub depth: Vec<f64>,
     /// This frame's wall per framebuffer column (see `render.rs`).
@@ -112,6 +115,7 @@ impl Game {
             fb_w: SCREEN_W,
             fb_h: SCREEN_H,
             threads: 1,
+            pool: None,
             pixels: vec![0; SCREEN_W * SCREEN_H],
             depth: vec![0.0; SCREEN_W],
             cols: vec![crate::render::WallCol::EMPTY; SCREEN_W],

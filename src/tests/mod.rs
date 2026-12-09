@@ -24,6 +24,7 @@ mod i18n_tests;
 mod level_tests;
 mod main_tests;
 mod playthrough_tests;
+mod pool_tests;
 mod render_tests;
 mod scale_tests;
 mod selftest_tests;
