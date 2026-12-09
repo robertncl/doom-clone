@@ -273,3 +273,35 @@ fn distant_floor_uses_smaller_mips_and_still_renders() {
     let far: std::collections::HashSet<u32> = (200..440).map(|x| g.pixels[row * SCREEN_W + x]).collect();
     assert!(far.len() > 8, "far floor row has only {} colours", far.len());
 }
+
+#[test]
+fn anisotropic_filtering_keeps_every_tap_within_two_texels() {
+    use crate::render::{aniso_filter, mip_for};
+    use crate::constants::TEX_MIPS;
+    let mut steps = vec![0.05];
+    while *steps.last().unwrap() < 600.0 {
+        let s = steps.last().unwrap() * 1.17;
+        steps.push(s);
+    }
+    for &step in &steps {
+        for &spread in &steps {
+            for max in [2, 3] {
+                let (level, taps_log2) = aniso_filter(step, spread, max);
+                let texel = (1u32 << level) as f64;
+                assert!(taps_log2 <= max, "{step} x {spread}: {taps_log2} taps");
+                assert!(level >= mip_for(step), "never sharper than the short axis allows");
+                if level + 1 < TEX_MIPS {
+                    // The smallest mip can't go coarser; elsewhere each tap's
+                    // share of the long axis is at most two texels.
+                    assert!(spread / texel / (1u32 << taps_log2) as f64 <= 2.0 + 1e-9, "{step} x {spread}: taps too sparse");
+                }
+                if spread <= step && level + 1 < TEX_MIPS {
+                    assert_eq!((level, taps_log2), (mip_for(step), 0), "an isotropic pixel is one plain sample");
+                }
+                if taps_log2 > 0 && taps_log2 < max {
+                    assert_eq!(level, mip_for(step), "taps first, a coarser level only past the cap");
+                }
+            }
+        }
+    }
+}
