@@ -35,8 +35,10 @@ const CEIL_LIGHT: i32 = 218;
 /// direction so corners read as corners.
 const SIDE_LIGHT: i32 = 205;
 /// Most samples a wall column takes across its footprint, as a power of
-/// two (8). Past that ratio the mip level rises instead.
-const WALL_TAPS_LOG2: u32 = 3;
+/// two (4). Past that ratio the mip level rises instead. 8 measured no
+/// better against a supersampled reference and cost a quarter more wall
+/// time with a wall close alongside.
+const WALL_TAPS_LOG2: u32 = 2;
 /// Logical rows per band, the unit of work threads pull.
 const BAND_ROWS: usize = 16;
 /// How far a floor row's mip selection leans towards the more compressed
@@ -512,7 +514,7 @@ impl Game {
         // Texels per pixel down the column and across it. Seen at a glancing
         // angle a column spans many texels across but few down: rather than
         // pick a mip coarse enough for the across direction (a smear) or
-        // fine enough for the down one (shimmer), take up to `WALL_TAPS`
+        // fine enough for the down one (shimmer), take up to `WALL_TAPS_LOG2`
         // samples spread across, at the level that fits one tap's share.
         let v_step = TEX_SIZE as f64 / wall_h;
         let h_step = (u_per_col * 2.0 / w as f64).abs() * TEX_SIZE as f64;
