@@ -34,11 +34,15 @@ const CEIL_LIGHT: i32 = 218;
 /// North/south-facing walls get this share of the light — a fixed "sun"
 /// direction so corners read as corners.
 const SIDE_LIGHT: i32 = 205;
+/// Most samples a wall column takes across its footprint, as a power of
+/// two (8). Past that ratio the mip level rises instead.
+const WALL_TAPS_LOG2: u32 = 3;
 /// Logical rows per band, the unit of work threads pull.
 const BAND_ROWS: usize = 16;
-/// How far mip selection leans towards the more compressed axis of a surface
-/// seen at a glancing angle: 0 picks by the sharper axis (crisp, shimmers),
-/// 1 by the blurrier one (stable, smeared). A quarter keeps floors readable.
+/// How far a floor row's mip selection leans towards the more compressed
+/// axis when seen at a glancing angle: 0 picks by the sharper axis (crisp,
+/// shimmers), 1 by the blurrier one (stable, smeared). A quarter keeps floors
+/// readable. (Walls filter across instead; see `WALL_TAPS_LOG2`.)
 const ANISO: f64 = 0.25;
 
 /// Parts of the view, for the benchmark's per-stage timing.
@@ -58,6 +62,13 @@ pub struct WallCol {
     pub(crate) x0: usize,
     pub(crate) x1: usize,
     pub(crate) wu: u32,
+    /// Seen at a glancing angle, a column samples `1 << taps_log2` points
+    /// spread across its footprint: the first at U `u_fp`, then every
+    /// `du_fp` (fixed point, half-texel centred). With one tap, `x0`, `x1`
+    /// and `wu` above are that tap.
+    pub(crate) taps_log2: u32,
+    pub(crate) u_fp: i64,
+    pub(crate) du_fp: i64,
     /// Texture V at row `top` and its step per row, fixed point.
     pub(crate) v_top: i64,
     pub(crate) dv: i64,
@@ -81,26 +92,53 @@ impl Edge {
 
 impl WallCol {
     pub const EMPTY: WallCol =
-        WallCol { top: 0, bot: -1, tex: &[], bits: 0, x0: 0, x1: 0, wu: 0, v_top: 0, dv: 0, lit: Lit { k: [0; 3], ke: 0, add: [0; 3] }, edges: [Edge::NONE; 2] };
+        WallCol { top: 0, bot: -1, tex: &[], bits: 0, x0: 0, x1: 0, wu: 0, taps_log2: 0, u_fp: 0, du_fp: 0, v_top: 0, dv: 0, lit: Lit { k: [0; 3], ke: 0, add: [0; 3] }, edges: [Edge::NONE; 2] };
+
+    /// Texel row `tv` filtered across this column: the horizontal half of a
+    /// bilinear fetch, averaged over the column's taps. Unscaled, for
+    /// [`vblend`].
+    #[inline(always)]
+    pub(crate) fn texel_row(&self, tv: i64) -> [u32; 4] {
+        // Indices are masked by the slice length so the compiler can drop
+        // its bounds checks; they are in range anyway.
+        let (m, mask) = (self.tex.len().wrapping_sub(1), (1i64 << self.bits) - 1);
+        let r = ((tv & mask) as usize) << self.bits;
+        if self.taps_log2 == 0 {
+            let (x0, x1) = (self.x0 & mask as usize, self.x1 & mask as usize);
+            return hblend(self.tex[(r + x0) & m], self.tex[(r + x1) & m], self.wu);
+        }
+        let mut sum = [0u32; 4];
+        let mut u = self.u_fp;
+        for _ in 0..1u32 << self.taps_log2 {
+            let tu = u >> FP_BITS;
+            let wu = ((u >> (FP_BITS - 8)) & 0xFF) as u32;
+            let t = hblend(self.tex[(r + (tu & mask) as usize) & m], self.tex[(r + ((tu + 1) & mask) as usize) & m], wu);
+            for c in 0..4 {
+                sum[c] += t[c];
+            }
+            u += self.du_fp;
+        }
+        sum.map(|s| s >> self.taps_log2)
+    }
+
+    /// The filtered texel at fixed-point V `v`, each channel 0..=255.
+    pub(crate) fn sample(&self, v: i64) -> [u32; 4] {
+        let wv = ((v >> (FP_BITS - 8)) & 0xFF) as u32;
+        vblend(self.texel_row(v >> FP_BITS), self.texel_row((v >> FP_BITS) + 1), wv)
+    }
 
     /// Paint rows `a..=b` of this column into column `x` of `band` (rows
     /// from `y0`, `w` pixels wide). Equal, pixel for pixel, to
-    /// [`fetch_col`] + [`shade4`] at each row, just cheaper.
+    /// [`WallCol::sample`] + [`shade4`] at each row, just cheaper.
     #[inline(always)]
     pub(crate) fn draw(&self, band: &mut [u32], w: usize, x: usize, y0: usize, a: i32, b: i32) {
         let c = self;
         let mut v = c.v_top + (a - c.top) as i64 * c.dv;
         let mut idx = (a as usize - y0) * w + x;
-        // The texel pair across is fixed down the column, so each texel
-        // row's horizontal blend is fetched once and reused for every pixel
-        // until V moves on to the next row. Up close that is many pixels per
-        // row.
-        let (m, mask) = (c.tex.len().wrapping_sub(1), (1i64 << c.bits) - 1);
-        let (x0, x1) = (c.x0 & mask as usize, c.x1 & mask as usize);
-        let row = |tv: i64| {
-            let r = ((tv & mask) as usize) << c.bits;
-            hblend(c.tex[(r + x0) & m], c.tex[(r + x1) & m], c.wu)
-        };
+        // U is fixed down the column, so each texel row is filtered once
+        // and reused for every pixel until V moves on to the next row. Up
+        // close that is many pixels per row.
+        let row = |tv: i64| c.texel_row(tv);
         let mut cur = v >> FP_BITS;
         let (mut r0, mut r1) = (row(cur), row(cur + 1));
         for _ in a..=b {
@@ -200,7 +238,7 @@ impl View<'_> {
                 for e in &c.edges {
                     if e.cov > 0 && (y0 as i32..y1 as i32).contains(&e.row) {
                         let idx = (e.row as usize - y0) * w + x;
-                        let wall = shade4(fetch_col(c.tex, c.bits, c.x0, c.x1, c.wu, e.v), &c.lit);
+                        let wall = shade4(c.sample(e.v), &c.lit);
                         band[idx] = lerp_rgb(band[idx], wall, e.cov);
                     }
                 }
@@ -461,11 +499,22 @@ impl Game {
             (face, hit_x, hit_x, ly, perp_dist * cross / ray_dir_y)
         };
 
-        // Mip level: texels per pixel down the column, nudged towards the
-        // horizontal spacing when the wall is seen at a glancing angle.
+        // Texels per pixel down the column and across it. Seen at a glancing
+        // angle a column spans many texels across but few down: rather than
+        // pick a mip coarse enough for the across direction (a smear) or
+        // fine enough for the down one (shimmer), take up to `WALL_TAPS`
+        // samples spread across, at the level that fits one tap's share.
         let v_step = TEX_SIZE as f64 / wall_h;
         let h_step = (u_per_col * 2.0 / w as f64).abs() * TEX_SIZE as f64;
-        let level = mip_for(v_step * (h_step / v_step).max(1.0).powf(ANISO));
+        // One tap per two texels across, the same density `mip_for` allows
+        // down the column.
+        let mut level = mip_for(v_step);
+        let across = h_step / (1u32 << level) as f64;
+        let mut taps_log2 = if across > 2.0 { (across / 2.0).log2().ceil() as u32 } else { 0 };
+        if taps_log2 > WALL_TAPS_LOG2 {
+            taps_log2 = WALL_TAPS_LOG2;
+            level = mip_for(h_step / (1u32 << WALL_TAPS_LOG2) as f64);
+        }
         let bits = MipTex::bits(level);
         let ts = (1u32 << bits) as f64;
 
@@ -491,6 +540,10 @@ impl Game {
         // The horizontal texel pair and X weight are constant down the column.
         let fu = tex_uf - 0.5;
         let u0 = fu.floor();
+        // The taps sit at the middles of equal shares of the footprint.
+        let foot = h_step / TEX_SIZE as f64 * ts;
+        let n = (1u32 << taps_log2) as f64;
+        let u_first = fu - foot / 2.0 + foot / (2.0 * n);
         let wu = ((fu - u0) * 256.0) as u32;
         let mask = (1i32 << bits) - 1;
         let step = ts / wall_h;
@@ -519,6 +572,9 @@ impl Game {
             x0: (u0 as i32 & mask) as usize,
             x1: ((u0 as i32 + 1) & mask) as usize,
             wu,
+            taps_log2,
+            u_fp: (u_first * FP_ONE as f64).floor() as i64,
+            du_fp: (foot / n * FP_ONE as f64) as i64,
             v_top: v_at(full_top as f64 + 0.5),
             dv: (step * FP_ONE as f64) as i64,
             lit,

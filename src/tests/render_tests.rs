@@ -279,9 +279,10 @@ fn rendering_works_from_inside_every_level() {
 }
 
 #[test]
-fn the_cached_wall_column_matches_a_full_bilinear_fetch_per_pixel() {
-    // The wall loop reuses each texel row's horizontal blend down a column;
-    // it must give exactly what fetching all four texels at every row does.
+fn the_cached_wall_column_matches_a_fresh_sample_per_pixel() {
+    // The wall loop filters each texel row once and reuses it down a column;
+    // it must give exactly what sampling afresh at every row does (and with
+    // one tap across, that is a plain bilinear fetch).
     // Walk up to a wall so columns are magnified (many rows per texel), and
     // back off so they are minified too.
     use crate::color::{fetch_col, shade4};
@@ -303,7 +304,11 @@ fn the_cached_wall_column_matches_a_full_bilinear_fetch_per_pixel() {
             close += (c.dv < crate::color::FP_ONE / 4) as usize;
             far += (c.dv >= crate::color::FP_ONE / 2) as usize;
             for (i, y) in (c.top..=c.bot).enumerate() {
-                let want = shade4(fetch_col(c.tex, c.bits, c.x0, c.x1, c.wu, c.v_top + i as i64 * c.dv), &c.lit);
+                let v = c.v_top + i as i64 * c.dv;
+                let want = shade4(c.sample(v), &c.lit);
+                if c.taps_log2 == 0 {
+                    assert_eq!(c.sample(v), fetch_col(c.tex, c.bits, c.x0, c.x1, c.wu, v), "one tap is a plain bilinear fetch");
+                }
                 assert_eq!(band[y as usize * g.fb_w + x], want, "column {x}, row {y}");
                 checked += 1;
             }
@@ -370,4 +375,23 @@ fn a_wall_end_blends_the_wall_into_what_is_behind_it() {
         }
     }
     assert!(blended > 0, "some wall tops should be blended into the sky or ceiling");
+}
+
+#[test]
+fn walls_at_a_glancing_angle_filter_across_with_several_taps() {
+    // Looking down level 1's long east run, the side walls are seen edge-on
+    // and need several samples across; the far wall faces the camera and
+    // needs one.
+    let mut g = new_game();
+    g.set_scale(2);
+    g.load_level(0);
+    g.show_intro = false;
+    g.player.x = 1.5;
+    g.player.y = 1.5;
+    g.player.angle = 0.0;
+    g.render_view(crate::render::STAGE_WALLS);
+    let taps: Vec<u32> = g.cols.iter().map(|c| 1 << c.taps_log2).collect();
+    assert!(taps.iter().all(|&t| t <= 8), "at most 8 taps");
+    assert!(taps.iter().any(|&t| t >= 4), "edge-on walls should take several taps: {:?}", &taps[..16]);
+    assert_eq!(taps[g.fb_w / 2], 1, "the wall straight ahead faces the camera");
 }
