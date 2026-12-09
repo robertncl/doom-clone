@@ -220,7 +220,7 @@ fn projection_is_in_framebuffer_pixels() {
     let (x2, d2, h2) = g.project(6.5, 8.0).unwrap();
     assert_eq!(d1, d2, "depth is in world units");
     assert!((x2 - 2.0 * x1).abs() < 1e-9);
-    assert_eq!(h2, 2 * h1);
+    assert_eq!(h2, 2.0 * h1);
 }
 
 // ---- mipmapped textures ----

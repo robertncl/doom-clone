@@ -8,7 +8,7 @@
 //! once into a cached, mipmapped raster (see [`bank`]), and drawing is a
 //! bilinear lookup plus lighting from the level's lightmap.
 
-use crate::color::{blend4, make_color, shade_color, Lit, FP_BITS, FP_ONE};
+use crate::color::{blend4, lerp_rgb, make_color, shade_color, Lit, FP_BITS, FP_ONE};
 use crate::constants::*;
 use crate::game::Game;
 use crate::lighting::{Decor, MAX_DECOR};
@@ -1178,13 +1178,17 @@ const MIN_SPRITE_LIGHT: i32 = 96;
 /// of each that falls in its rows.
 pub enum Item {
     /// A soft dark ellipse on the floor under a sprite.
-    Shadow { sx: f64, feet: i32, rx: f64, ry: f64, depth: f64 },
-    /// A cached sprite raster (one mip level) stretched over a screen box.
-    Blit { tex: &'static [u32], size: usize, dsx: i32, dsy: i32, w: i32, h: i32, depth: f64, lit: Lit, flash: bool, alpha: u32 },
+    Shadow { sx: f64, feet: f64, rx: f64, ry: f64, depth: f64 },
+    /// A cached sprite raster (one mip level) stretched over a screen box
+    /// with its top-left corner at `(x0, y0)`. The box is not snapped to
+    /// whole pixels, so sprites glide rather than step; pixels it only
+    /// partly covers are faded by that coverage.
+    Blit { tex: &'static [u32], size: usize, x0: f64, y0: f64, w: f64, h: f64, depth: f64, lit: Lit, flash: bool, alpha: u32 },
     /// A fireball: a hot core inside an additive halo.
     Glow { cx: f64, cy: f64, core: f64, halo: f64, depth: f64 },
-    /// A particle: a filled disc.
-    Dot { sx: i32, sy: i32, r: i32, color: u32 },
+    /// A particle: a disc centred on `(cx, cy)`, edge pixels blended by
+    /// how much of them it covers.
+    Dot { cx: f64, cy: f64, r: f64, color: u32 },
 }
 
 impl Item {
@@ -1198,15 +1202,15 @@ impl Item {
                 let xa = ((sx - rx).floor() as i32).max(0);
                 let xb = ((sx + rx).ceil() as i32).min(fw);
                 // Floor rows only, and only below each column's wall.
-                let ya = ((feet as f64 - ry).floor() as i32).max(v.h as i32 / 2 + 1).max(y0);
-                let yb = ((feet as f64 + ry).ceil() as i32).min(y1);
+                let ya = ((feet - ry).floor() as i32).max(v.h as i32 / 2 + 1).max(y0);
+                let yb = ((feet + ry).ceil() as i32).min(y1);
                 for x in xa..xb {
                     if depth >= v.depth[x as usize] {
                         continue;
                     }
                     let nx = (x as f64 + 0.5 - sx) / rx;
                     for y in ya.max(v.bot[x as usize] + 1)..yb {
-                        let ny = (y as f64 + 0.5 - feet as f64) / ry;
+                        let ny = (y as f64 + 0.5 - feet) / ry;
                         let d = nx * nx + ny * ny;
                         if d >= 1.0 {
                             continue;
@@ -1219,36 +1223,48 @@ impl Item {
                     }
                 }
             }
-            Item::Blit { tex, size, dsx, dsy, w, h, depth, lit, flash, alpha } => {
-                let (xa, xb) = (dsx.max(0), (dsx + w).min(fw));
-                let (ya, yb) = (dsy.max(y0), (dsy + h).min(y1));
+            Item::Blit { tex, size, x0, y0: by0, w, h, depth, lit, flash, alpha } => {
+                let (xa, xb) = ((x0.floor() as i32).max(0), ((x0 + w).ceil() as i32).min(fw));
+                let (ya, yb) = ((by0.floor() as i32).max(y0), ((by0 + h).ceil() as i32).min(y1));
                 if xa >= xb || ya >= yb {
                     return;
                 }
+                // How much of pixel `[p, p + 1)` the span `[a, b)` covers, 0..=256.
+                let cover = |p: i32, a: f64, b: f64| (((p as f64 + 1.0).min(b) - (p as f64).max(a)).clamp(0.0, 1.0) * 256.0) as u32;
                 let last = size as i64 - 1;
-                let (su, sv) = (size as f64 / w as f64, size as f64 / h as f64);
+                let (su, sv) = (size as f64 / w, size as f64 / h);
                 let dv = (sv * FP_ONE as f64) as i64;
-                let v_start = ((((ya - dsy) as f64 + 0.5) * sv - 0.5) * FP_ONE as f64).floor() as i64;
+                let v_start = ((((ya as f64 + 0.5) - by0) * sv - 0.5) * FP_ONE as f64).floor() as i64;
+                // Only the first and last rows of the box can be partly covered.
+                let (top_cov, bot_cov) = (cover(ya, by0, by0 + h), cover(yb - 1, by0, by0 + h));
                 for x in xa..xb {
                     if depth >= v.depth[x as usize] {
                         continue;
                     }
-                    let u = ((((x - dsx) as f64 + 0.5) * su - 0.5) * FP_ONE as f64).floor() as i64;
+                    let col_alpha = (alpha * cover(x, x0, x0 + w)) >> 8;
+                    let u = ((((x as f64 + 0.5) - x0) * su - 0.5) * FP_ONE as f64).floor() as i64;
                     let tu = u >> FP_BITS;
                     let wu = ((u >> (FP_BITS - 8)) & 0xFF) as u32;
-                    let (x0, x1) = (tu.clamp(0, last) as usize, (tu + 1).clamp(0, last) as usize);
+                    let (tx0, tx1) = (tu.clamp(0, last) as usize, (tu + 1).clamp(0, last) as usize);
                     let mut tv_fp = v_start;
                     let mut idx = (ya - y0) as usize * v.w + x as usize;
-                    for _ in ya..yb {
+                    for y in ya..yb {
                         let tv = tv_fp >> FP_BITS;
                         let wv = ((tv_fp >> (FP_BITS - 8)) & 0xFF) as u32;
                         tv_fp += dv;
                         let (r0, r1) = (tv.clamp(0, last) as usize * size, (tv + 1).clamp(0, last) as usize * size);
-                        let t = blend4(tex[r0 + x0], tex[r0 + x1], tex[r1 + x0], tex[r1 + x1], wu, wv);
+                        let t = blend4(tex[r0 + tx0], tex[r0 + tx1], tex[r1 + tx0], tex[r1 + tx1], wu, wv);
                         if t[0] == 0 {
                             idx += v.w;
                             continue;
                         }
+                        let alpha = if y == ya {
+                            (col_alpha * top_cov) >> 8
+                        } else if y == yb - 1 {
+                            (col_alpha * bot_cov) >> 8
+                        } else {
+                            col_alpha
+                        };
                         // Premultiplied source over the frame, by coverage.
                         let a = ((t[0] * alpha) >> 8).min(255);
                         let src = if flash {
@@ -1292,11 +1308,19 @@ impl Item {
                     }
                 }
             }
-            Item::Dot { sx, sy, r, color } => {
-                for y in (sy - r).max(y0)..(sy + r + 1).min(y1) {
-                    for x in (sx - r).max(0)..(sx + r + 1).min(fw) {
-                        if (x - sx) * (x - sx) + (y - sy) * (y - sy) <= r * r {
-                            band[(y - y0) as usize * v.w + x as usize] = color;
+            Item::Dot { cx, cy, r, color } => {
+                let ya = ((cy - r).floor() as i32).max(y0);
+                let yb = ((cy + r).ceil() as i32).min(y1);
+                let xa = ((cx - r).floor() as i32).max(0);
+                let xb = ((cx + r).ceil() as i32).min(fw);
+                for y in ya..yb {
+                    for x in xa..xb {
+                        let (dx, dy) = (x as f64 + 0.5 - cx, y as f64 + 0.5 - cy);
+                        // Coverage falls off over the pixel at the rim.
+                        let cov = (r + 0.5 - (dx * dx + dy * dy).sqrt()).clamp(0.0, 1.0);
+                        if cov > 0.0 {
+                            let idx = (y - y0) as usize * v.w + x as usize;
+                            band[idx] = lerp_rgb(band[idx], color, (cov * 256.0) as u32);
                         }
                     }
                 }
@@ -1310,7 +1334,7 @@ impl Game {
     /// in framebuffer pixels, where `base_h` is the height of a full wall at
     /// that depth. `None` when the point is behind (or practically at) the
     /// camera.
-    pub(crate) fn project(&self, x: f64, y: f64) -> Option<(f64, f64, i32)> {
+    pub(crate) fn project(&self, x: f64, y: f64) -> Option<(f64, f64, f64)> {
         let (px, py, ang) = (self.player.x, self.player.y, self.player.angle);
         let (dx, dy) = (x - px, y - py);
         let (cs, sn) = ((-ang).cos(), (-ang).sin());
@@ -1321,7 +1345,7 @@ impl Game {
         }
         let plane_half = (FOV / 2.0).tan();
         let screen_x = (self.fb_w as f64 / 2.0) * (1.0 + ty / (tx * plane_half));
-        Some((screen_x, tx, (self.fb_h as f64 / tx) as i32))
+        Some((screen_x, tx, self.fb_h as f64 / tx))
     }
 
     /// Lighting for a sprite standing at `(x, y)`, `depth` from the camera.
@@ -1330,21 +1354,27 @@ impl Game {
         self.env.lit(light, self.env.fog_vis(depth), 1.0)
     }
 
-    /// A blit of `r` over the `w`×`h` box at `(dsx, dsy)`, using the smallest
-    /// mip that is still at least as big as the box.
+    /// A blit of `r` over the `w`×`h` box with its top-left at `(x0, y0)`,
+    /// using the smallest mip that is still at least as big as the box.
     #[allow(clippy::too_many_arguments)]
-    fn blit(&self, r: &'static Raster, dsx: i32, dsy: i32, w: i32, h: i32, depth: f64, lit: Lit, flash: bool, alpha: u32) -> Option<Item> {
-        if w <= 0 || h <= 0 || dsx >= self.fb_w as i32 || dsx + w <= 0 {
+    fn blit(&self, r: &'static Raster, x0: f64, y0: f64, w: f64, h: f64, depth: f64, lit: Lit, flash: bool, alpha: u32) -> Option<Item> {
+        if w <= 0.0 || h <= 0.0 || x0 >= self.fb_w as f64 || x0 + w <= 0.0 {
             return None;
         }
         let mut level = 0;
-        while level + 1 < MIPS && (SPR >> (level + 1)) as i32 >= w.max(h) {
+        while level + 1 < MIPS && (SPR >> (level + 1)) as f64 >= w.max(h) {
             level += 1;
         }
-        Some(Item::Blit { tex: &r.levels[level], size: SPR >> level, dsx, dsy, w, h, depth, lit, flash, alpha })
+        Some(Item::Blit { tex: &r.levels[level], size: SPR >> level, x0, y0, w, h, depth, lit, flash, alpha })
     }
 
-    fn shadow(&self, sx: f64, feet: i32, half_w: f64, depth: f64) -> Item {
+    /// Where a sprite standing at depth `base_h` (a full wall's height there)
+    /// touches the floor: the same row a wall's bottom reaches.
+    fn feet(&self, base_h: f64) -> f64 {
+        self.fb_h as f64 / 2.0 + base_h / 2.0
+    }
+
+    fn shadow(&self, sx: f64, feet: f64, half_w: f64, depth: f64) -> Item {
         Item::Shadow { sx, feet, rx: half_w.max(1.0), ry: (half_w * 0.22).max(1.5), depth }
     }
 
@@ -1354,33 +1384,31 @@ impl Game {
         };
         // Kinds differ in bulk, but they all stand on the same floor: scale the
         // billboard about its feet so a baron towers instead of sinking.
-        let size = (base_h as f64 * EN_SCALE[e.kind as usize]) as i32;
-        let feet = self.fb_h as i32 / 2 + base_h / 2;
-        let dsx = (screen_x - size as f64 / 2.0) as i32;
-        out.push(self.shadow(screen_x, feet, size as f64 * 0.26, tx));
+        let size = base_h * EN_SCALE[e.kind as usize];
+        let feet = self.feet(base_h);
+        out.push(self.shadow(screen_x, feet, size * 0.26, tx));
         let alpha = if e.kind == EN_WRAITH { 184 } else { 256 };
         let (period, frames) = ENEMY_ANIM[e.kind as usize];
         let raster = &bank().enemies[e.kind as usize][anim_frame(period, frames, e.anim)];
-        out.extend(self.blit(raster, dsx, feet - size, size, size, tx, self.sprite_lit(e.x, e.y, tx), e.hit_flash > 0.0, alpha));
+        out.extend(self.blit(raster, screen_x - size / 2.0, feet - size, size, size, tx, self.sprite_lit(e.x, e.y, tx), e.hit_flash > 0.0, alpha));
     }
 
     fn barrel_items(&self, b: Barrel, out: &mut Vec<Item>) {
         let Some((screen_x, tx, base_h)) = self.project(b.x, b.y) else {
             return;
         };
-        let sz = ((base_h as f64 * 0.72) as i32).max(4 * self.scale as i32);
-        let feet = self.fb_h as i32 / 2 + base_h / 2;
-        let dsx = (screen_x - sz as f64 / 2.0) as i32;
-        out.push(self.shadow(screen_x, feet, sz as f64 * 0.3, tx));
-        out.extend(self.blit(&bank().barrel, dsx, feet - sz, sz, sz, tx, self.sprite_lit(b.x, b.y, tx), b.hit_flash > 0.0, 256));
+        let sz = (base_h * 0.72).max(4.0 * self.scale as f64);
+        let feet = self.feet(base_h);
+        out.push(self.shadow(screen_x, feet, sz * 0.3, tx));
+        out.extend(self.blit(&bank().barrel, screen_x - sz / 2.0, feet - sz, sz, sz, tx, self.sprite_lit(b.x, b.y, tx), b.hit_flash > 0.0, 256));
     }
 
     fn fireball_items(&self, fb: Fireball, out: &mut Vec<Item>) {
         let Some((screen_x, tx, _)) = self.project(fb.x, fb.y) else {
             return;
         };
-        let sz = (((self.fb_h as f64 / tx) * 0.35) as i32).max(2 * self.scale as i32);
-        let core = sz as f64 * 0.5;
+        let sz = ((self.fb_h as f64 / tx) * 0.35).max(2.0 * self.scale as f64);
+        let core = sz * 0.5;
         out.push(Item::Glow { cx: screen_x, cy: self.fb_h as f64 / 2.0, core, halo: core * 2.2, depth: tx });
     }
 
@@ -1388,14 +1416,13 @@ impl Game {
         let Some((screen_x, tx, base_h)) = self.project(p.x, p.y) else {
             return;
         };
-        let sz = (((self.fb_h as f64 / tx) * 0.45) as i32).max(4 * self.scale as i32);
-        let dsx = (screen_x - sz as f64 / 2.0) as i32;
-        let bob = (self.global_time * 3.0 + p.x + p.y).sin() * (sz as f64 * 0.08);
-        let dsy = (self.fb_h as f64 / 2.0 + sz as f64 * 0.15 + bob) as i32;
-        let feet = self.fb_h as i32 / 2 + base_h / 2;
-        out.push(self.shadow(screen_x, feet, sz as f64 * 0.36, tx));
+        let sz = ((self.fb_h as f64 / tx) * 0.45).max(4.0 * self.scale as f64);
+        let bob = (self.global_time * 3.0 + p.x + p.y).sin() * (sz * 0.08);
+        let top = self.fb_h as f64 / 2.0 + sz * 0.15 + bob;
+        let feet = self.feet(base_h);
+        out.push(self.shadow(screen_x, feet, sz * 0.36, tx));
         let kind = (p.kind as usize).min(3);
-        out.extend(self.blit(&bank().pickups[kind], dsx, dsy, sz, sz, tx, self.sprite_lit(p.x, p.y, tx), false, 256));
+        out.extend(self.blit(&bank().pickups[kind], screen_x - sz / 2.0, top, sz, sz, tx, self.sprite_lit(p.x, p.y, tx), false, 256));
     }
 
     fn decor_items(&self, d: Decor, out: &mut Vec<Item>) {
@@ -1403,9 +1430,8 @@ impl Game {
             return;
         };
         let scale = if d.kind == DEC_TREE { 1.3 } else { 1.0 };
-        let h = (base_h as f64 * scale) as i32;
-        let feet = self.fb_h as i32 / 2 + base_h / 2;
-        let dsx = (screen_x - h as f64 / 2.0) as i32;
+        let h = base_h * scale;
+        let feet = self.feet(base_h);
         let shadow = match d.kind {
             DEC_CHAINS => 0.0,
             DEC_TORCH | DEC_LAMP => 0.12,
@@ -1413,10 +1439,10 @@ impl Game {
             _ => 0.18,
         };
         if shadow > 0.0 {
-            out.push(self.shadow(screen_x, feet, h as f64 * shadow, tx));
+            out.push(self.shadow(screen_x, feet, h * shadow, tx));
         }
         let frame = anim_frame(std::f64::consts::TAU, decor_frames(d.kind), self.global_time * 7.0 + d.phase);
-        out.extend(self.blit(&bank().decor[d.kind][frame], dsx, feet - h, h, h, tx, self.sprite_lit(d.x, d.y, tx), false, 256));
+        out.extend(self.blit(&bank().decor[d.kind][frame], screen_x - h / 2.0, feet - h, h, h, tx, self.sprite_lit(d.x, d.y, tx), false, 256));
     }
 
     fn particle_items(&self, out: &mut Vec<Item>) {
@@ -1428,8 +1454,8 @@ impl Game {
             if sx < 0 || sx >= self.fb_w as i32 || tx >= self.depth[sx as usize] {
                 continue;
             }
-            let r = (((self.fb_h as f64 / tx) * 0.08) as i32).max(self.scale as i32);
-            out.push(Item::Dot { sx, sy: self.fb_h as i32 / 2, r, color: shade_color(p.color, p.life.min(1.0)) });
+            let r = ((self.fb_h as f64 / tx) * 0.08).max(self.scale as f64);
+            out.push(Item::Dot { cx: screen_x, cy: self.fb_h as f64 / 2.0, r, color: shade_color(p.color, p.life.min(1.0)) });
         }
     }
 
