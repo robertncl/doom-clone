@@ -176,6 +176,12 @@ pub struct View<'a> {
     sky: Option<&'static SkyTex>,
     /// Sky texel pair and blend weight per column.
     sky_cols: Vec<(usize, usize, u32)>,
+    /// Per light span (`SPAN` logical pixels): the (lowest, highest) wall
+    /// bottom and the (highest, lowest) wall top over its columns, so a
+    /// floor or ceiling row can tell at once that a span is all wall or all
+    /// open.
+    span_bot: [(i32, i32); SPANS],
+    span_top: [(i32, i32); SPANS],
     px: f64,
     py: f64,
     ray_left_x: f64,
@@ -328,7 +334,11 @@ impl View<'_> {
         for s in 0..SPANS {
             let xs = s * span;
             let covered = |x: usize| if is_floor { yi <= extent[x] } else { yi >= extent[x] };
-            if (xs..xs + span).all(covered) {
+            // The span's wall extents say at once whether this row is all
+            // wall here, all open, or a mix that needs a test per pixel.
+            let (near, far) = if is_floor { self.span_bot[s] } else { self.span_top[s] };
+            let (all_wall, all_open) = if is_floor { (yi <= near, yi > far) } else { (yi >= near, yi < far) };
+            if all_wall {
                 fu += du * span as i64;
                 fv += dv * span as i64;
                 continue;
@@ -347,7 +357,7 @@ impl View<'_> {
             // `x` indexes the wall extents as well as the row.
             #[allow(clippy::needless_range_loop)]
             for x in xs..xs + span {
-                if !covered(x) {
+                if all_open || !covered(x) {
                     let cx = (fu >> FP_BITS) >> bits;
                     let cy = (fv >> FP_BITS) >> bits;
                     let ci = if (cx as u64) < MAP_W as u64 && (cy as u64) < MAP_H as u64 {
@@ -618,9 +628,20 @@ impl Game {
                 })
                 .collect();
         }
+        let span = SPAN * self.scale;
+        let span_bot = std::array::from_fn(|s| {
+            let b = &self.wall_bot[s * span..(s + 1) * span];
+            (b.iter().copied().min().unwrap_or(0), b.iter().copied().max().unwrap_or(0))
+        });
+        let span_top = std::array::from_fn(|s| {
+            let t = &self.wall_top[s * span..(s + 1) * span];
+            (t.iter().copied().max().unwrap_or(0), t.iter().copied().min().unwrap_or(0))
+        });
         let view = View {
             w,
             h,
+            span_bot,
+            span_top,
             scale: self.scale,
             cols: &self.cols,
             top: &self.wall_top,
