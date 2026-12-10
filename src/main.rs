@@ -39,7 +39,7 @@ mod types;
 
 use constants::*;
 use game::Game;
-use minifb::{Key, Scale, Window, WindowOptions};
+use minifb::{Key, Scale, ScaleMode, Window, WindowOptions};
 use std::time::Instant;
 
 /// Physical keys mapped onto each game action (mirrors the X11/Win32 mapping).
@@ -364,12 +364,18 @@ fn run_windowed(g: &mut Game, bot: bool, max_frames: i64) -> u64 {
     // At 1x the 640x400 frame is doubled by minifb to fill the usual window;
     // above that the frame is already window-sized and shown 1:1.
     let (win_scale, win_w, win_h) = if g.scale == 1 { (Scale::X2, SCREEN_W, SCREEN_H) } else { (Scale::X1, g.fb_w, g.fb_h) };
+    // A frame that already fills the (fixed-size) window is copied as is.
+    // minifb's default, Stretch, runs a linear resize even at 1:1, which
+    // cost ~0.5 ms of a ~2.9 ms present at 1280x800.
+    let scale_mode = if g.scale > 1 { ScaleMode::UpperLeft } else { ScaleMode::Stretch };
     let mut window = Window::new(
         "Doom Clone",
         win_w,
         win_h,
         WindowOptions {
             scale: win_scale,
+            scale_mode,
+            resize: false,
             ..WindowOptions::default()
         },
     )
