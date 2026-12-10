@@ -27,6 +27,7 @@ mod hud;
 mod i18n;
 mod level;
 mod lighting;
+mod pool;
 mod render;
 mod selftest;
 mod sprites;
