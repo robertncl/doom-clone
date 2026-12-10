@@ -41,11 +41,9 @@ const SIDE_LIGHT: i32 = 205;
 const WALL_TAPS_LOG2: u32 = 2;
 /// Logical rows per band, the unit of work threads pull.
 const BAND_ROWS: usize = 16;
-/// How far a floor row's mip selection leans towards the more compressed
-/// axis when seen at a glancing angle: 0 picks by the sharper axis (crisp,
-/// shimmers), 1 by the blurrier one (stable, smeared). A quarter keeps floors
-/// readable. (Walls filter across instead; see `WALL_TAPS_LOG2`.)
-const ANISO: f64 = 0.25;
+/// Most samples a floor or ceiling pixel takes into the distance, as a
+/// power of two (4). Past that ratio the mip level rises instead.
+const FLOOR_TAPS_LOG2: u32 = 2;
 
 /// Parts of the view, for the benchmark's per-stage timing.
 pub const STAGE_WALLS: u8 = 1;
@@ -192,11 +190,27 @@ pub struct View<'a> {
 }
 
 /// Mip level whose texels are about `step` base texels wide.
-fn mip_for(step: f64) -> usize {
+pub(crate) fn mip_for(step: f64) -> usize {
     if step <= 1.0 {
         0
     } else {
         (step.log2() as usize).min(TEX_MIPS - 1)
+    }
+}
+
+/// Mip level and tap count for a surface whose pixel spans `step` texels
+/// one way and `spread` texels the other. The level is picked by `step`;
+/// `spread` gets `1 << taps_log2` taps, one per two texels at that level,
+/// which is the density `mip_for` allows. Past `max_taps_log2` the level
+/// rises instead, so each tap still covers at most two texels.
+pub(crate) fn aniso_filter(step: f64, spread: f64, max_taps_log2: u32) -> (usize, u32) {
+    let level = mip_for(step);
+    let at_level = spread / (1u32 << level) as f64;
+    let taps_log2 = if at_level > 2.0 { (at_level / 2.0).log2().ceil() as u32 } else { 0 };
+    if taps_log2 > max_taps_log2 {
+        (mip_for(spread / (1u32 << max_taps_log2) as f64).max(level), max_taps_log2)
+    } else {
+        (level, taps_log2)
     }
 }
 
@@ -299,17 +313,31 @@ impl View<'_> {
         let dwx = row_dist * self.span_x / w as f64;
         let dwy = row_dist * self.span_y / w as f64;
 
-        // Mip level: texels per pixel along the row, nudged towards the much
-        // denser spacing between rows at a glancing angle.
+        // Texels per pixel along the row and across it (into the distance).
+        // The floor is always seen at a slant, so across is the larger; far
+        // off it is many times larger. Rather than a mip coarse enough for
+        // across (a smear) or fine enough for along (shimmer), pick the
+        // level by along and take up to `FLOOR_TAPS` samples spread across
+        // the pixel's depth, one per two texels as `mip_for` allows along.
         let along = dwx.hypot(dwy) * TEX_SIZE as f64;
-        let across = TEX_SIZE as f64 * half_h / (d_rows * d_rows) as f64;
-        let level = mip_for(along * (across / along).max(1.0).powf(ANISO));
+        let d = d_rows as f64;
+        let depth_step = half_h / (d * d - 0.25); // row_dist over one pixel row
+        let across = TEX_SIZE as f64 * depth_step;
+        let (level, taps_log2) = aniso_filter(along, across, FLOOR_TAPS_LOG2);
         let bits = MipTex::bits(level);
         let ts = (1u64 << bits) as f64 * FP_ONE as f64;
         let mut fu = ((wx0 * (1u64 << bits) as f64 - 0.5) * FP_ONE as f64) as i64;
         let mut fv = ((wy0 * (1u64 << bits) as f64 - 0.5) * FP_ONE as f64) as i64;
         let du = (dwx * ts) as i64;
         let dv = (dwy * ts) as i64;
+        // Taps sit at the middles of equal shares of the pixel's depth, at
+        // odd multiples of `q` either side of the centre. `q` is a fraction
+        // of the ray direction, so it too steps linearly along the row.
+        let q = depth_step / (2 << taps_log2) as f64;
+        let mut qu = (q * self.ray_left_x * ts) as i64;
+        let mut qv = (q * self.ray_left_y * ts) as i64;
+        let dqu = (q * self.span_x / w as f64 * ts) as i64;
+        let dqv = (q * self.span_y / w as f64 * ts) as i64;
         let texes = if is_floor { &self.floor_tex[level] } else { &self.ceil_tex[level] };
 
         let vis = self.env.fog_vis(row_dist);
@@ -333,6 +361,8 @@ impl View<'_> {
             if all_wall {
                 fu += du * span as i64;
                 fv += dv * span as i64;
+                qu += dqu * span as i64;
+                qv += dqv * span as i64;
                 continue;
             }
             for e in [s, s + 1] {
@@ -358,10 +388,28 @@ impl View<'_> {
                         OUTSIDE
                     };
                     let lit = Lit { k: lf.map(|c| (c >> 8) as u32), ke: base.ke, add: base.add };
-                    out[x] = shade4(fetch_bilinear(texes[ci], bits, fu, fv), &lit);
+                    let t = if taps_log2 == 0 {
+                        fetch_bilinear(texes[ci], bits, fu, fv)
+                    } else {
+                        // One texture for all taps: the centre's cell.
+                        let mut sum = [0u32; 4];
+                        let n = 1i64 << taps_log2;
+                        let mut k = 1 - n;
+                        while k < n {
+                            let t = fetch_bilinear(texes[ci], bits, fu + k * qu, fv + k * qv);
+                            for c in 0..4 {
+                                sum[c] += t[c];
+                            }
+                            k += 2;
+                        }
+                        sum.map(|c| c >> taps_log2)
+                    };
+                    out[x] = shade4(t, &lit);
                 }
                 fu += du;
                 fv += dv;
+                qu += dqu;
+                qv += dqv;
                 for c in 0..3 {
                     lf[c] += dl[c];
                 }
@@ -510,15 +558,7 @@ impl Game {
         // samples spread across, at the level that fits one tap's share.
         let v_step = TEX_SIZE as f64 / wall_h;
         let h_step = (u_per_col * 2.0 / w as f64).abs() * TEX_SIZE as f64;
-        // One tap per two texels across, the same density `mip_for` allows
-        // down the column.
-        let mut level = mip_for(v_step);
-        let across = h_step / (1u32 << level) as f64;
-        let mut taps_log2 = if across > 2.0 { (across / 2.0).log2().ceil() as u32 } else { 0 };
-        if taps_log2 > WALL_TAPS_LOG2 {
-            taps_log2 = WALL_TAPS_LOG2;
-            level = mip_for(h_step / (1u32 << WALL_TAPS_LOG2) as f64);
-        }
+        let (level, taps_log2) = aniso_filter(v_step, h_step, WALL_TAPS_LOG2);
         let bits = MipTex::bits(level);
         let ts = (1u32 << bits) as f64;
 
