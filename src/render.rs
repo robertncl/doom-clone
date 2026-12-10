@@ -62,11 +62,26 @@ pub struct WallCol {
     pub(crate) v_top: i64,
     pub(crate) dv: i64,
     pub(crate) lit: Lit,
+    /// The rows the wall's top and bottom only partly cover.
+    pub(crate) edges: [Edge; 2],
+}
+
+/// A row a wall end cuts through: the wall covers `cov`/256 of it, and its
+/// texture V there is `v`. `cov` 0 means there is no such row.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Edge {
+    pub(crate) row: i32,
+    pub(crate) cov: u32,
+    pub(crate) v: i64,
+}
+
+impl Edge {
+    pub const NONE: Edge = Edge { row: 0, cov: 0, v: 0 };
 }
 
 impl WallCol {
     pub const EMPTY: WallCol =
-        WallCol { top: 0, bot: -1, tex: &[], bits: 0, x0: 0, x1: 0, wu: 0, v_top: 0, dv: 0, lit: Lit { k: [0; 3], ke: 0, add: [0; 3] } };
+        WallCol { top: 0, bot: -1, tex: &[], bits: 0, x0: 0, x1: 0, wu: 0, v_top: 0, dv: 0, lit: Lit { k: [0; 3], ke: 0, add: [0; 3] }, edges: [Edge::NONE; 2] };
 
     /// Paint rows `a..=b` of this column into column `x` of `band` (rows
     /// from `y0`, `w` pixels wide). Equal, pixel for pixel, to
@@ -177,6 +192,18 @@ impl View<'_> {
         if stages & STAGE_FLATS != 0 {
             for (i, row) in band.chunks_mut(w).enumerate() {
                 self.flat_row(y0 + i, row);
+            }
+        }
+        if stages & STAGE_WALLS != 0 {
+            // Wall ends, blended over the floor/ceiling already there.
+            for (x, c) in self.cols.iter().enumerate() {
+                for e in &c.edges {
+                    if e.cov > 0 && (y0 as i32..y1 as i32).contains(&e.row) {
+                        let idx = (e.row as usize - y0) * w + x;
+                        let wall = shade4(fetch_col(c.tex, c.bits, c.x0, c.x1, c.wu, e.v), &c.lit);
+                        band[idx] = lerp_rgb(band[idx], wall, e.cov);
+                    }
+                }
             }
         }
         if stages & STAGE_SPRITES != 0 {
@@ -405,13 +432,19 @@ impl Game {
         let perp_dist = if side == 0 { side_x - delta_x } else { side_y - delta_y }.max(0.0001);
         self.depth[col] = perp_dist;
 
-        let line_h = (h as f64 / perp_dist) as i32;
-        let draw_start = -line_h / 2 + h / 2;
-        let draw_end = line_h / 2 + h / 2;
-        let clip_start = draw_start.max(0);
-        let clip_end = draw_end.min(h - 1);
-        self.wall_top[col] = clip_start;
-        self.wall_bot[col] = clip_end;
+        // The wall spans `top_f..bot_f` exactly (the eye is at mid-height).
+        // Rows it covers whole belong to the wall pass; the row each end
+        // cuts through is left to the floor/ceiling pass, and the wall's
+        // share of it is blended over that afterwards. Keeping the extent
+        // in floats (not a whole-pixel height) stops edges and texture from
+        // stepping a pixel at a time as the player moves.
+        let wall_h = h as f64 / perp_dist;
+        let top_f = h as f64 / 2.0 - wall_h / 2.0;
+        let bot_f = h as f64 / 2.0 + wall_h / 2.0;
+        let full_top = (top_f.ceil() as i32).max(0);
+        let full_bot = (bot_f.floor() as i32 - 1).min(h - 1);
+        self.wall_top[col] = full_top;
+        self.wall_bot[col] = full_bot;
 
         // Where along the face the ray hit (texture U), a point just in front
         // of the face for the light lookup, and how fast U moves per column.
@@ -430,7 +463,7 @@ impl Game {
 
         // Mip level: texels per pixel down the column, nudged towards the
         // horizontal spacing when the wall is seen at a glancing angle.
-        let v_step = TEX_SIZE as f64 / line_h.max(1) as f64;
+        let v_step = TEX_SIZE as f64 / wall_h;
         let h_step = (u_per_col * 2.0 / w as f64).abs() * TEX_SIZE as f64;
         let level = mip_for(v_step * (h_step / v_step).max(1.0).powf(ANISO));
         let bits = MipTex::bits(level);
@@ -460,19 +493,36 @@ impl Game {
         let u0 = fu.floor();
         let wu = ((fu - u0) * 256.0) as u32;
         let mask = (1i32 << bits) - 1;
-        let step = ts / line_h.max(1) as f64;
-        let start_v = (clip_start - h / 2 + line_h / 2) as f64 * step - 0.5;
+        let step = ts / wall_h;
+        // Texture V (fixed point, half-texel centred) at screen row `y`.
+        let v_at = |y: f64| (((y - top_f) * step - 0.5) * FP_ONE as f64) as i64;
+        // The partly covered rows: where each end of the wall cuts a row,
+        // how much of it the wall covers, and V at the middle of that part.
+        // A wall under a pixel tall has both ends in one row: one edge.
+        let edge = |row: f64| {
+            let (a, b) = (row.max(top_f), (row + 1.0).min(bot_f));
+            let cov = ((b - a) * 256.0).round().clamp(0.0, 256.0) as u32;
+            if row < 0.0 || row >= h as f64 || cov == 0 {
+                Edge::NONE
+            } else {
+                Edge { row: row as i32, cov, v: v_at((a + b) / 2.0) }
+            }
+        };
+        let (top_row, bot_row) = (top_f.floor(), bot_f.floor());
+        let top_edge = if top_f > top_row { edge(top_row) } else { Edge::NONE };
+        let bot_edge = if bot_f > bot_row && bot_row != top_row { edge(bot_row) } else { Edge::NONE };
         self.cols[col] = WallCol {
-            top: clip_start,
-            bot: clip_end,
+            top: full_top,
+            bot: full_bot,
             tex: &self.tex.wall[wall_type][variant].levels[level],
             bits,
             x0: (u0 as i32 & mask) as usize,
             x1: ((u0 as i32 + 1) & mask) as usize,
             wu,
-            v_top: (start_v * FP_ONE as f64) as i64,
+            v_top: v_at(full_top as f64 + 0.5),
             dv: (step * FP_ONE as f64) as i64,
             lit,
+            edges: [top_edge, bot_edge],
         };
     }
 

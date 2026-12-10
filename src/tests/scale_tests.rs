@@ -88,7 +88,7 @@ fn a_ray_that_leaves_the_map_still_leaves_no_gap() {
 }
 
 #[test]
-fn the_stages_paint_disjoint_parts_that_add_up() {
+fn the_stages_tile_the_frame_overlapping_only_at_wall_ends() {
     const MARK: u32 = 0x00FE_01FE;
     let painted = |stages: u8| {
         let mut g = scene(1, 1);
@@ -100,7 +100,16 @@ fn the_stages_paint_disjoint_parts_that_add_up() {
     };
     let (walls, flats) = (painted(STAGE_WALLS), painted(STAGE_FLATS));
     assert!(walls.iter().any(|&p| p) && flats.iter().any(|&p| p));
-    assert!(walls.iter().zip(&flats).all(|(w, f)| w != f), "walls and flats must tile the frame exactly");
+    assert!(walls.iter().zip(&flats).all(|(&w, &f)| w || f), "walls and flats must cover the frame");
+    // They overlap only on the rows a wall's ends cut through, where the
+    // wall's share is blended over the floor or ceiling: two per column.
+    let w = SCREEN_W;
+    for x in 0..w {
+        let both = (0..SCREEN_H).filter(|&y| walls[y * w + x] && flats[y * w + x]).count();
+        assert!(both <= 2, "column {x}: {both} rows painted by both");
+    }
+    let shared = walls.iter().zip(&flats).filter(|(&w, &f)| w && f).count();
+    assert!(shared > SCREEN_W / 2, "wall ends should be blended ({shared} shared pixels)");
     assert!(painted(0).iter().all(|&p| !p), "no stages, no pixels");
     let _ = STAGE_SPRITES;
 }
