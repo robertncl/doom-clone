@@ -100,6 +100,14 @@ pub(crate) fn blend4(c00: u32, c10: u32, c01: u32, c11: u32, wu: u32, wv: u32) -
     vblend(hblend(c00, c10, wu), hblend(c01, c11, wu), wv)
 }
 
+/// Blend two `0x00RRGGBB` colours by `w` (0..=256 towards `b`).
+#[inline(always)]
+pub(crate) fn lerp_rgb(a: u32, b: u32, w: u32) -> u32 {
+    let iw = 256 - w;
+    let ch = |s: u32| ((((a >> s) & 0xFF) * iw + ((b >> s) & 0xFF) * w) >> 8) << s;
+    ch(16) | ch(8) | ch(0)
+}
+
 /// Light a blended texel: colour × (light + own glow), plus fog, clamped.
 #[inline(always)]
 pub fn shade4(t: [u32; 4], lit: &Lit) -> u32 {

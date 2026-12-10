@@ -323,3 +323,55 @@ fn a_crowded_scene_renders_every_sprite_class_at_once() {
     g.render_frame();
     assert!(any_pixel_drawn(&g));
 }
+
+#[test]
+fn a_sprite_glides_instead_of_stepping_whole_pixels() {
+    // Slide an enemy sideways a fraction of a pixel at a time. Its drawn
+    // mass should follow every step; a box snapped to whole pixels instead
+    // sits still for several steps and then jumps.
+    use crate::render::STAGE_ALL;
+    let mut g = new_game();
+    g.set_scale(2);
+    g.load_level(0);
+    g.show_intro = false;
+    for e in g.enemies.iter_mut() {
+        e.alive = false;
+    }
+    g.player.x = 1.5;
+    g.player.y = 1.5;
+    g.player.angle = 0.0;
+    g.update_lighting();
+    g.render_view(STAGE_ALL);
+    let empty = g.pixels.clone();
+    g.enemies[0].kind = EN_GRUNT;
+    g.enemies[0].alive = true;
+    g.enemies[0].hp = EN_HP[EN_GRUNT as usize];
+    g.enemies[0].x = 4.5;
+    let centroid = |g: &mut Game, y: f64| {
+        g.enemies[0].y = y;
+        g.render_view(STAGE_ALL);
+        let (mut sum, mut mass) = (0.0, 0.0);
+        for (i, (&a, &b)) in g.pixels.iter().zip(&empty).enumerate() {
+            let d: f64 = [16, 8, 0].iter().map(|s| (((a >> s) & 0xFF) as f64 - ((b >> s) & 0xFF) as f64).abs()).sum();
+            sum += (i % g.fb_w) as f64 * d;
+            mass += d;
+        }
+        assert!(mass > 0.0, "the enemy should be in view");
+        sum / mass
+    };
+    // At 3 units a pixel at 2x is about 0.0027 world units across, so each
+    // step is well under a pixel.
+    let step = 0.0012;
+    let mut prev = centroid(&mut g, 1.5);
+    let mut moves = Vec::new();
+    for i in 1..=24 {
+        let c = centroid(&mut g, 1.5 + i as f64 * step);
+        moves.push(c - prev);
+        prev = c;
+    }
+    let mean = moves.iter().sum::<f64>() / moves.len() as f64;
+    assert!(mean > 0.2, "the sprite should follow the enemy ({mean:.3} px a step)");
+    for (i, m) in moves.iter().enumerate() {
+        assert!((m / mean - 1.0).abs() < 0.3, "step {}: moved {m:.3} px against {mean:.3} on average", i + 1);
+    }
+}

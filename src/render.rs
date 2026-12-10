@@ -200,14 +200,6 @@ fn mip_for(step: f64) -> usize {
     }
 }
 
-/// Blend two `0x00RRGGBB` colours by `w` (0..=256 towards `b`).
-#[inline(always)]
-fn lerp_rgb(a: u32, b: u32, w: u32) -> u32 {
-    let iw = 256 - w;
-    let ch = |s: u32| ((((a >> s) & 0xFF) * iw + ((b >> s) & 0xFF) * w) >> 8) << s;
-    ch(16) | ch(8) | ch(0)
-}
-
 /// Angle of each column's ray relative to the view direction, for a
 /// framebuffer `w` columns wide. Constant per width, so the sky's per-column
 /// lookup needs no trig per frame.
