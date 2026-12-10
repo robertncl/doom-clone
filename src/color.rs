@@ -73,20 +73,31 @@ impl Lit {
     }
 }
 
+/// The horizontal half of a bilinear blend: `a` and `b` mixed by `wu`
+/// (0..=256 towards `b`), per channel `[emission, r, g, b]`, left unscaled
+/// (each up to 255 * 256) so [`vblend`] finishes it without rounding twice.
+#[inline(always)]
+pub(crate) fn hblend(a: u32, b: u32, wu: u32) -> [u32; 4] {
+    let iwu = 256 - wu;
+    let ch = |shift: u32| ((a >> shift) & 0xFF) * iwu + ((b >> shift) & 0xFF) * wu;
+    [ch(24), ch(16), ch(8), ch(0)]
+}
+
+/// The vertical half: two [`hblend`] rows mixed by `wv`, each channel back
+/// to 0..=255.
+#[inline(always)]
+pub(crate) fn vblend(top: [u32; 4], bot: [u32; 4], wv: u32) -> [u32; 4] {
+    let iwv = 256 - wv;
+    std::array::from_fn(|c| (top[c] * iwv + bot[c] * wv) >> 16)
+}
+
 /// Bilinear blend of four `0xEERRGGBB` texels with `0..=256` fixed-point
 /// weights, returning `[emission, r, g, b]` each 0..=255. The four channels
 /// run the same instruction sequence, which LLVM vectorizes — resist packing
 /// channels into wider lanes by hand; measured slower here.
 #[inline(always)]
 pub(crate) fn blend4(c00: u32, c10: u32, c01: u32, c11: u32, wu: u32, wv: u32) -> [u32; 4] {
-    let iwu = 256 - wu;
-    let iwv = 256 - wv;
-    let blend = |shift: u32| -> u32 {
-        let top = ((c00 >> shift) & 0xFF) * iwu + ((c10 >> shift) & 0xFF) * wu;
-        let bot = ((c01 >> shift) & 0xFF) * iwu + ((c11 >> shift) & 0xFF) * wu;
-        (top * iwv + bot * wv) >> 16
-    };
-    [blend(24), blend(16), blend(8), blend(0)]
+    vblend(hblend(c00, c10, wu), hblend(c01, c11, wu), wv)
 }
 
 /// Light a blended texel: colour × (light + own glow), plus fog, clamped.
