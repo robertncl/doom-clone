@@ -375,3 +375,57 @@ fn a_sprite_glides_instead_of_stepping_whole_pixels() {
         assert!((m / mean - 1.0).abs() < 0.3, "step {}: moved {m:.3} px against {mean:.3} on average", i + 1);
     }
 }
+
+/// Columns where the frame changes when `g` loses its particles.
+fn particle_columns(g: &mut Game) -> Vec<usize> {
+    g.render_frame();
+    let with = g.pixels.clone();
+    g.parts = [Default::default(); MAX_PARTICLES];
+    g.render_frame();
+    (0..SCREEN_W).filter(|&x| (0..SCREEN_H).any(|y| with[y * SCREEN_W + x] != g.pixels[y * SCREEN_W + x])).collect()
+}
+
+#[test]
+fn a_particle_behind_an_enemy_is_hidden_by_it() {
+    // Particles used to be drawn after every sprite, whatever their distance.
+    let mut g = corridor();
+    put_enemy(&mut g, 0, 4.5, 8.0, EN_BARON);
+    g.render_frame();
+    let alone = g.pixels.clone();
+    g.spawn_particle(9.0, 8.0, 0.0, 0.0, 1.0, 0x0000_FF00);
+    g.render_frame();
+    let mid = SCREEN_H / 2 * SCREEN_W + SCREEN_W / 2;
+    assert_eq!(g.pixels[mid], alone[mid], "the baron stands in front of it");
+
+    // The same particle in front of the baron does show.
+    g.parts[0].x = 3.5;
+    g.render_frame();
+    assert_ne!(g.pixels[mid], alone[mid]);
+}
+
+#[test]
+fn a_wall_clips_a_particle_column_by_column() {
+    // A particle half behind a wall corner: only the open half may show. It
+    // used to be all or nothing, going by its centre column.
+    let mut g = corridor();
+    for y in 0..8 {
+        g.cur_map[y][5] = b'#';
+    }
+    g.spawn_particle(7.0, 8.0, 0.0, 0.0, 1.0, 0x0000_FF00);
+    g.render_frame();
+    let (cx, depth, _) = g.project(7.0, 8.0).unwrap();
+    let hidden: Vec<bool> = g.depth.iter().map(|&d| depth >= d).collect();
+    let near = cx as usize - 5..cx as usize + 5;
+    assert!(near.clone().any(|x| hidden[x]) && near.clone().any(|x| !hidden[x]), "the corner cuts the disc");
+    let cols = particle_columns(&mut g);
+    assert!(!cols.is_empty(), "the open half shows");
+    assert!(cols.iter().all(|&x| !hidden[x]), "none of it is drawn over the wall");
+}
+
+#[test]
+fn a_particle_in_your_face_stays_small() {
+    let mut g = corridor();
+    g.spawn_particle(g.player.x + 0.15, 8.0, 0.0, 0.0, 1.0, 0x0000_FF00);
+    let n = particle_columns(&mut g).len();
+    assert!((1..=70).contains(&n), "{n} columns wide");
+}
