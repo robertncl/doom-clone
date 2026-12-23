@@ -395,3 +395,42 @@ fn walls_at_a_glancing_angle_filter_across_with_several_taps() {
     assert!(taps.iter().any(|&t| t >= 4), "edge-on walls should take several taps: {:?}", &taps[..16]);
     assert_eq!(taps[g.fb_w / 2], 1, "the wall straight ahead faces the camera");
 }
+
+#[test]
+fn the_view_is_symmetric_about_its_centre() {
+    // Standing in the middle of a room facing a wall square on, column x and
+    // its mirror image are the same distance away. Rays cast through the left
+    // edge of each column instead of its middle put them a pixel out.
+    let mut g = open_room();
+    g.player.x = 8.0;
+    g.player.y = 8.0;
+    g.player.angle = 0.0;
+    g.render_view(crate::render::STAGE_WALLS);
+    for x in 0..SCREEN_W / 2 {
+        let (l, r) = (g.depth[x], g.depth[SCREEN_W - 1 - x]);
+        assert!((l - r).abs() < 1e-9, "column {x}: {l} against {r}");
+    }
+}
+
+#[test]
+fn a_floor_row_shows_the_ground_under_its_middle() {
+    // Swap the floor texture from 3 units away onwards and see which rows of
+    // the middle column change. That line projects 200 / 3 = 66.67 rows below
+    // the horizon, so the last row past it is 266 (its middle is at 66.5).
+    use crate::theme::*;
+    let mut g = open_room();
+    g.player.x = 2.0;
+    g.player.y = 8.5;
+    g.player.angle = 0.0;
+    g.update_lighting();
+    let mut frame = |far: usize| {
+        for (i, f) in g.env.floor_flat.iter_mut().enumerate() {
+            *f = if i % MAP_W >= 5 { far } else { FLAT_TILE } as u8;
+        }
+        g.render_view(crate::render::STAGE_ALL);
+        g.pixels.clone()
+    };
+    let (tile, lava) = (frame(FLAT_TILE), frame(FLAT_LAVA));
+    let last = (0..SCREEN_H).rfind(|y| tile[y * SCREEN_W + SCREEN_W / 2] != lava[y * SCREEN_W + SCREEN_W / 2]);
+    assert_eq!(last, Some(266));
+}
