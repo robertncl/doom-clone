@@ -120,7 +120,7 @@ fn write_ppm_emits_a_readable_p6_image() {
     g.reset_game();
     g.show_intro = false;
     g.render_frame();
-    write_ppm(path.to_str().unwrap(), &g.pixels, g.fb_w, g.fb_h);
+    write_ppm(path.to_str().unwrap(), &g.pixels, g.fb_w, g.fb_h).unwrap();
 
     let bytes = std::fs::read(&path).unwrap();
     let header = format!("P6\n{} {}\n255\n", SCREEN_W, SCREEN_H);
@@ -142,10 +142,11 @@ fn write_ppm_emits_a_readable_p6_image() {
 }
 
 #[test]
-fn write_ppm_to_an_unwritable_path_fails_quietly() {
+fn a_shot_to_an_unwritable_path_exits_with_an_error() {
     let g = super::new_game();
-    // A directory that doesn't exist: the write errors, and the game carries on.
-    write_ppm("/nonexistent-dir-for-doom-tests/shot.ppm", &g.pixels, g.fb_w, g.fb_h);
+    let path = "/nonexistent-dir-for-doom-tests/shot.ppm";
+    assert!(write_ppm(path, &g.pixels, g.fb_w, g.fb_h).is_err());
+    assert_eq!(run(&parse_args(&argv(&["--shot", path]))), 1, "a script must be able to tell");
 }
 
 #[test]
@@ -304,6 +305,8 @@ fn scale_and_threads_are_parsed_and_range_checked() {
         assert_eq!(parse_args(&argv(&["--scale", bad])).scale, None, "scale {bad:?}");
     }
     assert_eq!(parse_args(&argv(&["--threads", "0"])).threads, None);
+    // Asking for a silly number of threads must not try to start them.
+    assert_eq!(parse_args(&argv(&["--threads", "100000"])).threads, Some(MAX_THREADS));
     assert_eq!(parse_args(&argv(&["--scale"])).scale, None);
 }
 
@@ -327,4 +330,16 @@ fn headless_runs_default_to_the_logical_size_on_one_thread() {
     let args = parse_args(&argv(&["--headless", "--frames", "2"]));
     assert_eq!((args.scale, args.threads), (None, None));
     assert_eq!(run(&args), 0);
+}
+
+#[test]
+fn shot_cameras_that_are_not_real_places_are_ignored() {
+    for bad in ["nan,1", "1,nan", "inf,1", "1,-inf", "1e300,5", "5,-1e300"] {
+        assert_eq!(parse_args(&argv(&["--shot-pos", bad])).shot_pos, None, "position {bad}");
+    }
+    for bad in ["nan", "inf", "-inf"] {
+        assert_eq!(parse_args(&argv(&["--shot-angle", bad])).shot_angle, None, "angle {bad}");
+    }
+    // Just off the map stays allowed: it is a useful renderer check.
+    assert_eq!(parse_args(&argv(&["--shot-pos", "-5,20"])).shot_pos, Some((-5.0, 20.0)));
 }

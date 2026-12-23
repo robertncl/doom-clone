@@ -60,7 +60,8 @@ pub struct Pool {
 
 impl Pool {
     /// A pool of `threads` threads in all: the caller's plus `threads - 1`
-    /// helpers.
+    /// helpers. If the system won't start that many, the pool makes do with
+    /// the ones it got; [`Pool::threads`] says how many that is.
     pub fn new(threads: usize) -> Pool {
         let shared = Arc::new(Shared {
             task: Mutex::new(None),
@@ -72,12 +73,12 @@ impl Pool {
             caller: Mutex::new(None),
         });
         let helpers = (1..threads.max(1))
-            .map(|i| {
+            .map_while(|i| {
                 let shared = Arc::clone(&shared);
                 std::thread::Builder::new()
                     .name(format!("render-{i}"))
                     .spawn(move || helper(&shared))
-                    .expect("failed to start a render thread")
+                    .ok()
             })
             .collect();
         Pool { shared, helpers }

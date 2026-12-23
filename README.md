@@ -173,7 +173,7 @@ Notes:
 | `--skill S` | Preset the difficulty slider: `1`-`5` or a name (`hard`, `nightmare`, …). |
 | `--lang L` | Display language: `en`, `fr`, `de`, `ja` or `zh` (a locale such as `de_DE.UTF-8` also works). |
 | `--scale N` | Render resolution: `N` × 640×400, 1 to 4. The window defaults to 2 (1280×800); headless runs and `--shot` default to 1. |
-| `--threads N` | Render threads. The window defaults to the machine's cores, up to 8; headless runs default to 1. |
+| `--threads N` | Render threads. The window defaults to the machine's cores, up to 8; headless runs default to 1. At most 32. |
 | `--bench` | Render fixed views of every level plus close-range enemies and print best-of-N frame times at 640×400 and 1280×800, on one thread and on `--threads`, with a per-stage split (`--frames N` sets the repetitions). |
 
 ### Bot (AI player)
@@ -244,8 +244,8 @@ backend here — audio silently disables. Headless runs skip audio entirely.
   (extent, texture, mip level, light). The frame is then cut into bands of
   rows, and each band draws its walls, its floor and ceiling or sky (skipping
   pixels a wall covers), and its part of each sprite. Bands share nothing
-  mutable, so they render on separate threads (`std::thread::scope`, no
-  `unsafe`, no extra crates), and any thread count gives identical pixels.
+  mutable, so they render on separate threads (a persistent
+  pool in `pool.rs`, no extra crates), and any thread count gives identical pixels.
 - The framebuffer is `scale` × 640×400. The 3D view renders at full
   resolution; the HUD is drawn in logical pixels and scaled, so it stays
   crisp pixel art.
