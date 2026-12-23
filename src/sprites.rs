@@ -8,13 +8,13 @@
 //! once into a cached, mipmapped raster (see [`bank`]), and drawing is a
 //! bilinear lookup plus lighting from the level's lightmap.
 
-use crate::color::{blend4, lerp_rgb, make_color, shade_color, Lit, FP_BITS, FP_ONE};
+use crate::color::{blend4, lerp_rgb, make_color, Lit, FP_BITS, FP_ONE};
 use crate::constants::*;
 use crate::game::Game;
 use crate::lighting::{Decor, MAX_DECOR};
 use crate::render::View;
 use crate::theme::*;
-use crate::types::{Barrel, Enemy, Fireball, Pickup};
+use crate::types::{Barrel, Enemy, Fireball, Particle, Pickup};
 use std::sync::OnceLock;
 
 /// Grunt: a helmeted soldier with a rifle held across the body.
@@ -1186,9 +1186,9 @@ pub enum Item {
     Blit { tex: &'static [u32], size: usize, x0: f64, y0: f64, w: f64, h: f64, depth: f64, lit: Lit, flash: bool, alpha: u32 },
     /// A fireball: a hot core inside an additive halo.
     Glow { cx: f64, cy: f64, core: f64, halo: f64, depth: f64 },
-    /// A particle: a disc centred on `(cx, cy)`, edge pixels blended by
-    /// how much of them it covers.
-    Dot { cx: f64, cy: f64, r: f64, color: u32 },
+    /// A particle: a disc centred on `(cx, cy)`, blended by `alpha`/256 and,
+    /// at the rim, by how much of each pixel it covers.
+    Dot { cx: f64, cy: f64, r: f64, depth: f64, color: u32, alpha: u32 },
 }
 
 impl Item {
@@ -1308,19 +1308,22 @@ impl Item {
                     }
                 }
             }
-            Item::Dot { cx, cy, r, color } => {
+            Item::Dot { cx, cy, r, depth, color, alpha } => {
                 let ya = ((cy - r).floor() as i32).max(y0);
                 let yb = ((cy + r).ceil() as i32).min(y1);
                 let xa = ((cx - r).floor() as i32).max(0);
                 let xb = ((cx + r).ceil() as i32).min(fw);
                 for y in ya..yb {
                     for x in xa..xb {
+                        if depth >= v.depth[x as usize] {
+                            continue;
+                        }
                         let (dx, dy) = (x as f64 + 0.5 - cx, y as f64 + 0.5 - cy);
                         // Coverage falls off over the pixel at the rim.
                         let cov = (r + 0.5 - (dx * dx + dy * dy).sqrt()).clamp(0.0, 1.0);
                         if cov > 0.0 {
                             let idx = (y - y0) as usize * v.w + x as usize;
-                            band[idx] = lerp_rgb(band[idx], color, (cov * 256.0) as u32);
+                            band[idx] = lerp_rgb(band[idx], color, (cov * alpha as f64) as u32);
                         }
                     }
                 }
@@ -1445,27 +1448,28 @@ impl Game {
         out.extend(self.blit(&bank().decor[d.kind][frame], screen_x - h / 2.0, feet - h, h, h, tx, self.sprite_lit(d.x, d.y, tx), false, 256));
     }
 
-    fn particle_items(&self, out: &mut Vec<Item>) {
-        for p in self.parts.iter().filter(|p| p.life > 0.0) {
-            let Some((screen_x, tx, _)) = self.project(p.x, p.y) else {
-                continue;
-            };
-            let sx = screen_x as i32;
-            if sx < 0 || sx >= self.fb_w as i32 || tx >= self.depth[sx as usize] {
-                continue;
-            }
-            let r = ((self.fb_h as f64 / tx) * 0.08).max(self.scale as f64);
-            out.push(Item::Dot { cx: screen_x, cy: self.fb_h as f64 / 2.0, r, color: shade_color(p.color, p.life.min(1.0)) });
+    /// A particle thins out as its life runs down. Closer than one cell it
+    /// stops growing: a spark at arm's length would otherwise be a disc
+    /// hundreds of pixels across.
+    fn particle_items(&self, p: Particle, out: &mut Vec<Item>) {
+        let Some((cx, depth, base_h)) = self.project(p.x, p.y) else {
+            return;
+        };
+        let r = (base_h.min(self.fb_h as f64) * 0.08).max(self.scale as f64);
+        if cx + r <= 0.0 || cx - r >= self.fb_w as f64 {
+            return;
         }
+        let alpha = (p.life.min(1.0) * 256.0) as u32;
+        out.push(Item::Dot { cx, cy: self.fb_h as f64 / 2.0, r, depth, color: p.color, alpha });
     }
 
-    /// This frame's sprite draw list: every enemy, pickup, fireball, barrel
-    /// and decoration far to near (so nearer ones draw over farther ones),
-    /// then the particles. Needs the wall depth buffer (`cast_column`).
+    /// This frame's sprite draw list: every enemy, pickup, fireball, barrel,
+    /// decoration and particle, far to near, so nearer ones draw over farther
+    /// ones.
     pub(crate) fn sprite_items(&self) -> Vec<Item> {
         // (distance², kind, index); kind 0=enemy 1=pickup 2=fireball 3=barrel
-        // 4=decoration. Fixed-capacity scratch on the stack.
-        const MAX_SPRITES: usize = MAX_ENEMIES + MAX_PICKUPS + MAX_FIREBALLS + MAX_BARRELS + MAX_DECOR;
+        // 4=decoration 5=particle. Fixed-capacity scratch on the stack.
+        const MAX_SPRITES: usize = MAX_ENEMIES + MAX_PICKUPS + MAX_FIREBALLS + MAX_BARRELS + MAX_DECOR + MAX_PARTICLES;
         let mut refs = [(0.0f64, 0u8, 0usize); MAX_SPRITES];
         let mut n = 0;
         let (px, py) = (self.player.x, self.player.y);
@@ -1496,6 +1500,11 @@ impl Game {
         for (i, d) in self.env.decor.iter().enumerate().take(MAX_DECOR) {
             push(d.x, d.y, 4, i);
         }
+        for (i, p) in self.parts.iter().enumerate() {
+            if p.life > 0.0 {
+                push(p.x, p.y, 5, i);
+            }
+        }
         // Far-to-near (stable, so equal distances keep their listed order).
         let refs = &mut refs[..n];
         refs.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
@@ -1506,10 +1515,10 @@ impl Game {
                 1 => self.pickup_items(self.pickups[idx], &mut out),
                 2 => self.fireball_items(self.fireballs[idx], &mut out),
                 3 => self.barrel_items(self.barrels[idx], &mut out),
-                _ => self.decor_items(self.env.decor[idx], &mut out),
+                4 => self.decor_items(self.env.decor[idx], &mut out),
+                _ => self.particle_items(self.parts[idx], &mut out),
             }
         }
-        self.particle_items(&mut out);
         out
     }
 }
