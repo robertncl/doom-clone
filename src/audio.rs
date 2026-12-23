@@ -5,11 +5,18 @@
 
 use crate::constants::*;
 use std::io::Write;
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{sync_channel, SyncSender, TrySendError};
+use std::time::{Duration, Instant};
 
 pub(crate) const AUDIO_RATE: f64 = 22050.0;
 pub(crate) const MAX_SOUNDS: usize = 16;
 pub(crate) const AUDIO_BUF_MAX: usize = 4096;
+/// Frames of sound that may wait for the player before new ones are dropped.
+const QUEUE_FRAMES: usize = 8;
+/// How long [`Audio::shutdown`] lets the player finish before killing it.
+const SHUTDOWN_GRACE: Duration = Duration::from_millis(500);
 
 /// External players to try, in order; each reads raw s16le mono on stdin.
 /// The first one that launches wins.
@@ -35,8 +42,22 @@ pub struct Audio {
     sounds: [ActiveSound; MAX_SOUNDS],
     pub(crate) ok: bool,
     rng: u32,
-    _child: Option<Child>, // kept alive so its stdin pipe stays open
-    stdin: Option<ChildStdin>,
+    child: Option<Child>,
+    /// Feeds the thread that writes to the player's stdin. The write blocks
+    /// when the player stops reading, so it must not happen on the game loop.
+    queue: Option<SyncSender<Vec<u8>>>,
+}
+
+/// Every file called `bin` in the absolute directories of `path` (a `PATH`
+/// value), in order. Relative and empty entries are skipped: they mean the
+/// working directory, where a planted `paplay` would run as the player.
+pub(crate) fn player_paths(bin: &str, path: &std::ffi::OsStr) -> Vec<PathBuf> {
+    let file = format!("{bin}{}", std::env::consts::EXE_SUFFIX);
+    std::env::split_paths(path)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(&file))
+        .filter(|p| p.is_file())
+        .collect()
 }
 
 fn audio_noise(s: &mut u32) -> u32 {
@@ -136,8 +157,8 @@ impl Audio {
             sounds: [ActiveSound::default(); MAX_SOUNDS],
             ok: false,
             rng: 0x2545_F491,
-            _child: None,
-            stdin: None,
+            child: None,
+            queue: None,
         }
     }
 
@@ -164,26 +185,61 @@ impl Audio {
     /// Open the first of `candidates` that launches. Split out from [`init`] so
     /// a test can point it at a program that is guaranteed to exist.
     pub(crate) fn init_with(&mut self, candidates: &[(&str, &[&str])]) {
+        self.shutdown(); // never leave an earlier player behind
+        let path = std::env::var_os("PATH").unwrap_or_default();
         for (bin, args) in candidates {
-            if let Ok(mut child) = Command::new(bin)
-                .args(*args)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-            {
-                self.stdin = child.stdin.take();
-                self._child = Some(child);
+            for exe in player_paths(bin, &path) {
+                let spawned = Command::new(exe)
+                    .args(*args)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn();
+                let Ok(mut child) = spawned else { continue };
+                let stdin = child.stdin.take();
+                self.child = Some(child);
+                let (tx, rx) = sync_channel::<Vec<u8>>(QUEUE_FRAMES);
+                let writer = std::thread::Builder::new().name("audio".into()).spawn(move || {
+                    let Some(mut stdin) = stdin else { return };
+                    // Ends when the queue closes or the player goes away.
+                    while let Ok(bytes) = rx.recv() {
+                        if stdin.write_all(&bytes).is_err() {
+                            return;
+                        }
+                    }
+                });
+                if writer.is_err() {
+                    self.shutdown();
+                    return;
+                }
+                self.queue = Some(tx);
                 self.ok = true;
                 return;
             }
         }
     }
 
+    /// Close the player's input, give it a moment to play out what it has,
+    /// then kill it if it is still there, and reap it either way.
     pub fn shutdown(&mut self) {
-        self.stdin = None;
-        self._child = None;
         self.ok = false;
+        self.queue = None; // the writer drains the queue, then closes the pipe
+        let Some(mut child) = self.child.take() else { return };
+        let deadline = Instant::now() + SHUTDOWN_GRACE;
+        while Instant::now() < deadline {
+            if !matches!(child.try_wait(), Ok(None)) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    /// Process id of the running player, if any.
+    #[cfg(test)]
+    pub(crate) fn player_pid(&self) -> Option<u32> {
+        self.child.as_ref().map(|c| c.id())
     }
 
     pub(crate) fn mix_samples(&mut self, buf: &mut [i16]) {
@@ -235,23 +291,21 @@ impl Audio {
         let mut buf = [0i16; AUDIO_BUF_MAX];
         self.mix_samples(&mut buf[..samples]);
 
-        // Serialize s16le on the stack — this runs every frame, so avoid a
-        // per-tick heap allocation.
-        let mut bytes = [0u8; AUDIO_BUF_MAX * 2];
-        for (i, &s) in buf[..samples].iter().enumerate() {
-            let [lo, hi] = s.to_le_bytes();
-            bytes[i * 2] = lo;
-            bytes[i * 2 + 1] = hi;
+        let Some(queue) = &self.queue else { return };
+        let bytes: Vec<u8> = buf[..samples].iter().flat_map(|s| s.to_le_bytes()).collect();
+        match queue.try_send(bytes) {
+            // A full queue means the player has stalled: lose this frame of
+            // sound rather than hold up the game.
+            Ok(()) | Err(TrySendError::Full(_)) => {}
+            // The writer hit a broken pipe: the player is gone, stop quietly.
+            Err(TrySendError::Disconnected(_)) => self.ok = false,
         }
-        let mut broken = false;
-        if let Some(stdin) = &mut self.stdin {
-            if stdin.write_all(&bytes[..samples * 2]).is_err() {
-                broken = true; // pipe broken — quietly stop
-            }
-        }
-        if broken {
-            self.ok = false;
-        }
+    }
+}
+
+impl Drop for Audio {
+    fn drop(&mut self) {
+        self.shutdown();
     }
 }
 

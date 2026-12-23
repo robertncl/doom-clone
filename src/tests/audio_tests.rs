@@ -209,11 +209,11 @@ fn a_player_that_exits_takes_the_device_down_quietly() {
         return; // no `true` binary on this platform; nothing to assert
     }
     a.play(SND_EXPLOSION);
-    for _ in 0..200 {
+    // The write happens on another thread, so give it time to fail.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while a.ok && std::time::Instant::now() < deadline {
         a.tick(1.0 / 30.0);
-        if !a.ok {
-            break;
-        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
     assert!(!a.ok, "a broken pipe should quietly disable audio");
     a.tick(1.0 / 60.0); // and stay disabled without erroring
@@ -224,4 +224,53 @@ fn no_launchable_player_leaves_the_device_closed() {
     let mut a = Audio::new();
     a.init_with(&[("definitely-not-a-real-binary-xyz", &[])]);
     assert!(!a.ok);
+}
+
+#[test]
+#[cfg(unix)]
+fn a_player_that_stops_reading_does_not_hold_up_the_game() {
+    // `sleep` never reads its input, so the pipe fills after a second or two
+    // of sound. Writing on the game loop then blocked it for good.
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut a = Audio::new();
+        a.init_with(&[("sleep", &["60"])]);
+        assert!(a.ok);
+        let pid = a.player_pid().expect("a running player");
+        for _ in 0..1200 {
+            a.tick(1.0 / 60.0); // 20 s of sound
+        }
+        let still_ok = a.ok;
+        a.shutdown();
+        let _ = tx.send((still_ok, pid));
+    });
+    let (still_ok, pid) =
+        rx.recv_timeout(std::time::Duration::from_secs(20)).expect("ticking and shutdown must not block");
+    assert!(still_ok, "a stall only drops sound; the player may catch up");
+    if std::path::Path::new("/proc/self").exists() {
+        assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists(), "shutdown should kill and reap the player");
+    }
+}
+
+#[test]
+fn players_are_only_looked_up_in_absolute_path_entries() {
+    use crate::audio::player_paths;
+    let dir = super::scratch_path("player-dir");
+    std::fs::create_dir_all(&dir).unwrap();
+    let exe = dir.join(format!("paplay{}", std::env::consts::EXE_SUFFIX));
+    std::fs::write(&exe, b"").unwrap();
+
+    let path = std::env::join_paths([std::path::Path::new("."), std::path::Path::new(""), &dir]).unwrap();
+    assert_eq!(player_paths("paplay", &path), [exe], "the absolute entry is used");
+    assert!(player_paths("no-such-player", &path).is_empty());
+
+    // Cargo runs tests from the package root, so `src/main.rs` resolves
+    // through both relative spellings of the working directory.
+    assert!(std::path::Path::new("Cargo.toml").is_file());
+    let here = std::env::join_paths([".", "", "src"]).unwrap();
+    if std::env::consts::EXE_SUFFIX.is_empty() {
+        assert!(player_paths("Cargo.toml", &here).is_empty(), "never the working directory");
+        assert!(player_paths("main.rs", &here).is_empty(), "nor a relative directory");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
