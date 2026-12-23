@@ -396,3 +396,39 @@ fn every_glyph_is_distinct_and_n_is_not_d() {
     let n = ALPHA_GLYPH[(b'N' - b'A') as usize];
     assert_eq!(glyph_row(n, 4), [true, false, true], "N's bottom row");
 }
+
+#[test]
+fn the_muzzle_flash_only_ever_adds_light() {
+    // It used to be an opaque disc whose rim was nearly black, so firing in a
+    // bright room drew a dark ring round the muzzle.
+    for scale in [1, 2] {
+        let mut dark = super::new_game();
+        dark.set_scale(scale);
+        dark.pixels.fill(0x0080_8080);
+        dark.draw_weapon();
+        let mut lit = super::new_game();
+        lit.set_scale(scale);
+        lit.pixels.fill(0x0080_8080);
+        lit.muzzle_flash = 5;
+        lit.draw_weapon();
+        let mut brighter = 0;
+        for (a, b) in dark.pixels.iter().zip(&lit.pixels) {
+            for s in [16, 8, 0] {
+                assert!((b >> s) & 0xFF >= (a >> s) & 0xFF, "{a:06X} went darker: {b:06X}");
+            }
+            brighter += (a != b) as usize;
+        }
+        assert!(brighter > 1000 * scale * scale, "only {brighter} pixels lit at {scale}x");
+    }
+}
+
+#[test]
+fn the_muzzle_flash_dies_down() {
+    let light = |frames: i32| {
+        let mut g = blank();
+        g.muzzle_flash = frames;
+        g.draw_weapon();
+        g.pixels.iter().map(|p| ((p >> 16) & 0xFF) as u64).sum::<u64>()
+    };
+    assert!(light(5) > light(3) && light(3) > light(1) && light(1) > light(0));
+}
