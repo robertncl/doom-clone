@@ -267,13 +267,16 @@ impl Game {
                 }
                 match line {
                     Ok(s) => match s.trim().parse::<i32>() {
-                        Ok(v) => self.high_scores[i] = v,
+                        Ok(v) => self.high_scores[i] = v.max(0),
                         Err(_) => break,
                     },
                     Err(_) => break,
                 }
             }
         }
+        // `submit_score` relies on the table running high to low, which a
+        // hand-edited or damaged file need not.
+        self.high_scores.sort_unstable_by(|a, b| b.cmp(a));
     }
 
     /// Write the table to a fresh temp file beside the real one, then rename it

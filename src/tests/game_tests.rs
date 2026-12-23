@@ -339,3 +339,17 @@ fn a_score_path_that_is_not_a_regular_file_is_ignored() {
         assert_eq!(g.high_scores, [0; MAX_HIGHSCORES]);
     }
 }
+
+#[test]
+fn an_out_of_order_score_file_is_put_right_on_load() {
+    let mut g = super::new_game();
+    g.score_file = super::scratch_path("jumbled-scores.dat").to_string_lossy().into_owned();
+    std::fs::write(&g.score_file, "5\n-7\n900\n12\n300\n").unwrap();
+    g.load_high_scores();
+    assert_eq!(g.high_scores, [900, 300, 12, 5, 0]);
+
+    // A new score lands where it belongs and pushes out the lowest.
+    assert_eq!(g.submit_score(100), 3);
+    assert_eq!(g.high_scores, [900, 300, 100, 12, 5]);
+    let _ = std::fs::remove_file(&g.score_file);
+}
