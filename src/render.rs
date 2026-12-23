@@ -182,6 +182,7 @@ pub struct View<'a> {
     span_top: [(i32, i32); SPANS],
     px: f64,
     py: f64,
+    /// Ray through the middle of column 0, and the span across all `w`.
     ray_left_x: f64,
     ray_left_y: f64,
     span_x: f64,
@@ -307,7 +308,10 @@ impl View<'_> {
         }
 
         let half_h = h as f64 / 2.0;
-        let row_dist = half_h / d_rows as f64;
+        // Distance at the middle of the pixel row, half a row further from
+        // the horizon than its near edge.
+        let d = d_rows as f64 + 0.5;
+        let row_dist = half_h / d;
         let wx0 = self.px + row_dist * self.ray_left_x;
         let wy0 = self.py + row_dist * self.ray_left_y;
         let dwx = row_dist * self.span_x / w as f64;
@@ -320,7 +324,6 @@ impl View<'_> {
         // level by along and take up to `FLOOR_TAPS` samples spread across
         // the pixel's depth, one per two texels as `mip_for` allows along.
         let along = dwx.hypot(dwy) * TEX_SIZE as f64;
-        let d = d_rows as f64;
         let depth_step = half_h / (d * d - 0.25); // row_dist over one pixel row
         let across = TEX_SIZE as f64 * depth_step;
         let (level, taps_log2) = aniso_filter(along, across, FLOOR_TAPS_LOG2);
@@ -479,7 +482,8 @@ impl Game {
     /// passed in rather than recomputing trig for every column.
     pub fn cast_column(&mut self, col: usize, dir_x: f64, dir_y: f64, plane_x: f64, plane_y: f64) {
         let (w, h) = (self.fb_w, self.fb_h as i32);
-        let camera_x = 2.0 * col as f64 / w as f64 - 1.0;
+        // Through the middle of the column, like the floor, sky and sprites.
+        let camera_x = (2 * col + 1) as f64 / w as f64 - 1.0;
         let ray_dir_x = dir_x + plane_x * camera_x;
         let ray_dir_y = dir_y + plane_y * camera_x;
 
@@ -686,8 +690,8 @@ impl Game {
             sky_cols,
             px: self.player.x,
             py: self.player.y,
-            ray_left_x: dir_x - plane_x,
-            ray_left_y: dir_y - plane_y,
+            ray_left_x: dir_x - plane_x * (1.0 - 1.0 / w as f64),
+            ray_left_y: dir_y - plane_y * (1.0 - 1.0 / w as f64),
             span_x: 2.0 * plane_x,
             span_y: 2.0 * plane_y,
             items: &items,
