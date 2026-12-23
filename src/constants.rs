@@ -13,6 +13,9 @@ pub const TEX_MIPS: usize = 5;
 /// Largest framebuffer scale: the 3D view renders at up to 4x the logical
 /// 640x400 (2560x1600).
 pub const MAX_SCALE: usize = 4;
+/// Most render threads `--threads` starts; more than the 25 bands a frame is
+/// cut into have nothing to do.
+pub const MAX_THREADS: usize = 32;
 
 // Player movement feel: velocity is smoothed toward a target each frame so
 // starts/stops glide instead of snapping. Accel/friction are per-second rates

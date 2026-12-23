@@ -59,6 +59,9 @@ const KEYMAP: &[(usize, &[Key])] = &[
     (K_LANG, &[Key::L]),
 ];
 
+/// Furthest from the origin `--shot-pos` may put the camera, in map cells.
+const SHOT_POS_MAX: f64 = 1000.0;
+
 /// Everything the command line can set. Parsed out of `main` so the flag
 /// handling can be tested without spawning a process.
 #[derive(Debug, PartialEq)]
@@ -146,13 +149,17 @@ fn parse_args(argv: &[String]) -> Args {
                 if let Some(v) = value(&mut i) {
                     let mut it = v.split(',').map(|s| s.trim().parse::<f64>());
                     if let (Some(Ok(x)), Some(Ok(y))) = (it.next(), it.next()) {
-                        a.shot_pos = Some((x, y));
+                        // Off the map is fine, but NaN, infinity and values
+                        // that overflow a cell index are not.
+                        if [x, y].iter().all(|c| c.abs() <= SHOT_POS_MAX) {
+                            a.shot_pos = Some((x, y));
+                        }
                     }
                 }
             }
             "--shot-angle" => {
                 if let Some(v) = value(&mut i) {
-                    a.shot_angle = v.parse::<f64>().ok().map(|d| d.to_radians());
+                    a.shot_angle = v.parse::<f64>().ok().filter(|d| d.is_finite()).map(|d| d.to_radians());
                 }
             }
             "--scale" => {
@@ -162,7 +169,7 @@ fn parse_args(argv: &[String]) -> Args {
             }
             "--threads" => {
                 if let Some(v) = value(&mut i) {
-                    a.threads = v.parse().ok().filter(|&t: &usize| t >= 1);
+                    a.threads = v.parse().ok().filter(|&t: &usize| t >= 1).map(|t| t.min(MAX_THREADS));
                 }
             }
             "--lang" => {
@@ -225,7 +232,10 @@ fn run(args: &Args) -> i32 {
     if let Some(path) = &args.shot {
         let mut g = shot_game(args);
         g.render_frame();
-        write_ppm(path, &g.pixels, g.fb_w, g.fb_h);
+        if let Err(e) = write_ppm(path, &g.pixels, g.fb_w, g.fb_h) {
+            eprintln!("failed to write {path}: {e}");
+            return 1;
+        }
         return 0;
     }
 
@@ -278,7 +288,7 @@ fn default_threads() -> usize {
 }
 
 /// Dump a `w`x`h` 0RGB framebuffer as a binary PPM (P6) for offline inspection.
-fn write_ppm(path: &str, pixels: &[u32], w: usize, h: usize) {
+fn write_ppm(path: &str, pixels: &[u32], w: usize, h: usize) -> std::io::Result<()> {
     let mut buf = Vec::with_capacity(w * h * 3 + 32);
     buf.extend_from_slice(format!("P6\n{} {}\n255\n", w, h).as_bytes());
     for &px in pixels {
@@ -286,9 +296,7 @@ fn write_ppm(path: &str, pixels: &[u32], w: usize, h: usize) {
         buf.push(((px >> 8) & 0xFF) as u8);
         buf.push((px & 0xFF) as u8);
     }
-    if let Err(e) = std::fs::write(path, &buf) {
-        eprintln!("failed to write {path}: {e}");
-    }
+    std::fs::write(path, &buf)
 }
 
 fn bot_status(g: &Game, frames: u64) {

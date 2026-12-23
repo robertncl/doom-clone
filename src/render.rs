@@ -704,7 +704,11 @@ impl Game {
             // Threads pull bands from a shared queue, so a cheap band of sky
             // doesn't leave a thread idle while another grinds through walls.
             if self.pool.as_ref().is_none_or(|p| p.threads() != self.threads) {
-                self.pool = Some(Pool::new(self.threads));
+                let pool = Pool::new(self.threads);
+                // Fewer than asked for if the system refused some: settle for
+                // those instead of starting over every frame.
+                self.threads = pool.threads();
+                self.pool = Some(pool);
             }
             let queue = Mutex::new(bands);
             let work = || loop {
