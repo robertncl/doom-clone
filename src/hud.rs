@@ -590,15 +590,15 @@ impl Game {
         let h = 360;
 
         // dim and tint background panel
+        // Whole rows as slices, so the loop vectorizes: this runs over most of
+        // the frame, every frame the title is up. No channel can pass 255.
         let s = self.scale;
-        for y in y0 as usize * s..(y0 + h) as usize * s {
-            for x in x0 as usize * s..(x0 + w) as usize * s {
-                let idx = y * self.fb_w + x;
-                let c = self.pixels[idx];
-                let r = ((c >> 16) & 0xFF) as i32;
-                let g = ((c >> 8) & 0xFF) as i32;
-                let b = (c & 0xFF) as i32;
-                self.pixels[idx] = make_color(r / 4 + 10, g / 5, b / 5);
+        let (xa, xb) = (x0 as usize * s, (x0 + w) as usize * s);
+        for row in self.pixels.chunks_exact_mut(self.fb_w).take((y0 + h) as usize * s).skip(y0 as usize * s) {
+            for px in &mut row[xa..xb] {
+                let c = *px;
+                let (r, g, b) = ((c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF);
+                *px = ((r / 4 + 10) << 16) | ((g / 5) << 8) | (b / 5);
             }
         }
 

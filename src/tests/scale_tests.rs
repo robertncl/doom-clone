@@ -305,3 +305,19 @@ fn anisotropic_filtering_keeps_every_tap_within_two_texels() {
         }
     }
 }
+
+#[test]
+fn the_title_panel_tints_the_scene_behind_it_and_nothing_else() {
+    for scale in [1, 2] {
+        let mut g = scene(scale, 1);
+        g.pixels.fill(0x00FF_8040);
+        g.draw_intro();
+        let at = |x: usize, y: usize| g.pixels[y * scale * g.fb_w + x * scale];
+        // Just inside the border, away from any text; then just outside.
+        assert_eq!(at(80, 30), (73 << 16) | (25 << 8) | 12);
+        assert_eq!(at(560, 370), (73 << 16) | (25 << 8) | 12);
+        for (x, y) in [(69, 200), (570, 200), (320, 19), (320, 380)] {
+            assert_eq!(at(x, y), 0x00FF_8040, "({x}, {y}) is outside the panel");
+        }
+    }
+}
