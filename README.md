@@ -228,7 +228,9 @@ player:
 - **macOS / BSD**: tries `play`, then `sox` (install via `brew install sox`).
 
 If none of those are available — including on Windows, which has no native
-backend here — audio silently disables. Headless runs skip audio entirely.
+backend here — audio silently disables. Players are looked up in the absolute
+directories of `PATH` only, and one that stops reading loses sound rather than
+holding up the game. Headless runs skip audio entirely.
 
 ## Architecture notes
 
