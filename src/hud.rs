@@ -248,22 +248,33 @@ impl Game {
         };
 
         if self.muzzle_flash > 0 {
-            for y in -25..18 {
-                for x in -32..32 {
-                    let d2 = x * x + y * y;
-                    if d2 > 700 {
-                        continue;
-                    }
-                    let d = (d2 as f64).sqrt() as i32;
-                    let v = 255 - d * 9;
-                    if v < 0 {
-                        continue;
-                    }
-                    let r = v;
-                    let g_c = if v > 180 { v } else { v * 7 / 10 };
-                    let b = v / 6;
-                    self.put_pixel(fx + x, fy + y, make_color(r, g_c, b));
+            self.draw_muzzle_flash(fx, fy);
+        }
+    }
+
+    /// The flash at the muzzle, centred on logical pixel `(fx, fy)`: light
+    /// added to the picture, hottest in the middle and falling to nothing at
+    /// the rim, in full framebuffer resolution. It dies down over the frames
+    /// it lasts.
+    fn draw_muzzle_flash(&mut self, fx: i32, fy: i32) {
+        const RADIUS: f64 = 32.0;
+        let s = self.scale as f64;
+        let (cx, cy, r) = ((fx as f64 + 0.5) * s, (fy as f64 + 0.5) * s, RADIUS * s);
+        let power = (self.muzzle_flash as f64 / 5.0).min(1.0);
+        let span = |c: f64, max: usize| ((c - r).max(0.0) as usize).min(max)..((c + r).ceil().max(0.0) as usize).min(max);
+        for y in span(cy, self.fb_h) {
+            for x in span(cx, self.fb_w) {
+                let d = (x as f64 + 0.5 - cx).hypot(y as f64 + 0.5 - cy) / r;
+                if d >= 1.0 {
+                    continue;
                 }
+                // A soft orange halo with a near-white core inside it.
+                let halo = (1.0 - d) * (1.0 - d) * power;
+                let core = (1.0 - d * 2.2).max(0.0) * power;
+                let px = &mut self.pixels[y * self.fb_w + x];
+                let c = *px;
+                let add = |sh: u32, v: f64| (((c >> sh) & 0xFF) + v as u32).min(255) << sh;
+                *px = add(16, 300.0 * halo + 260.0 * core) | add(8, 170.0 * halo + 260.0 * core) | add(0, 40.0 * halo + 200.0 * core);
             }
         }
     }
