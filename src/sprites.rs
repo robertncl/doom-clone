@@ -14,7 +14,7 @@ use crate::game::Game;
 use crate::lighting::{Decor, MAX_DECOR};
 use crate::render::View;
 use crate::theme::*;
-use crate::types::{Barrel, Enemy, Fireball, Particle, Pickup};
+use crate::types::{Barrel, Enemy, Fireball, Look, Particle, Pickup};
 use std::sync::OnceLock;
 
 /// Grunt: a helmeted soldier with a rifle held across the body.
@@ -1209,9 +1209,8 @@ pub enum Item {
     Blit { tex: &'static [u32], spans: &'static [Span], size: usize, x0: f64, y0: f64, w: f64, h: f64, depth: f64, lit: Lit, flash: bool, alpha: u32 },
     /// A fireball: a hot core inside an additive halo.
     Glow { cx: f64, cy: f64, core: f64, halo: f64, depth: f64 },
-    /// A particle: a disc centred on `(cx, cy)`, blended by `alpha`/256 and,
-    /// at the rim, by how much of each pixel it covers.
-    Dot { cx: f64, cy: f64, r: f64, depth: f64, color: u32, alpha: u32 },
+    /// A particle: a disc centred on `(cx, cy)`, blended by `alpha`/256.
+    Dot { cx: f64, cy: f64, r: f64, depth: f64, color: u32, alpha: u32, look: Look },
 }
 
 impl Item {
@@ -1353,7 +1352,15 @@ impl Item {
                     }
                 }
             }
-            Item::Dot { cx, cy, r, depth, color, alpha } => {
+            Item::Dot { cx, cy, r, depth, color, alpha, look } => {
+                // How fast the disc fills in from its rim: at 1 it thins out
+                // all the way from the middle, and at half the radius only
+                // over the last pixel.
+                let fill = match look {
+                    Look::Glow => 2.0,
+                    Look::Solid => (r / 2.0).max(1.0),
+                    Look::Smoke => 1.0,
+                };
                 let ya = ((cy - r).floor() as i32).max(y0);
                 let yb = ((cy + r).ceil() as i32).min(y1);
                 let xa = ((cx - r).floor() as i32).max(0);
@@ -1364,11 +1371,12 @@ impl Item {
                             continue;
                         }
                         let (dx, dy) = (x as f64 + 0.5 - cx, y as f64 + 0.5 - cy);
-                        // Coverage falls off over the pixel at the rim.
-                        let cov = (r + 0.5 - (dx * dx + dy * dy).sqrt()).clamp(0.0, 1.0);
+                        let cov = ((1.0 - (dx * dx + dy * dy) / (r * r)) * fill).min(1.0);
                         if cov > 0.0 {
                             let idx = (y - y0) as usize * v.w + x as usize;
-                            band[idx] = lerp_rgb(band[idx], color, (cov * alpha as f64) as u32);
+                            // What glows never darkens what is behind it.
+                            let c = if look == Look::Glow { crate::color::brighter(band[idx], color) } else { color };
+                            band[idx] = lerp_rgb(band[idx], c, (cov * alpha as f64) as u32);
                         }
                     }
                 }
@@ -1493,19 +1501,34 @@ impl Game {
         out.extend(self.blit(&bank().decor[d.kind][frame], screen_x - h / 2.0, feet - h, h, h, tx, self.sprite_lit(d.x, d.y, tx), false, 256));
     }
 
-    /// A particle thins out as its life runs down. Closer than one cell it
-    /// stops growing: a spark at arm's length would otherwise be a disc
-    /// hundreds of pixels across.
+    /// A particle goes in the last third of a second of its life: what glows
+    /// burns down to nothing, blood fades, and smoke thins out all along.
+    /// Closer than one cell particles stop growing: a spark at arm's length
+    /// would otherwise be a disc hundreds of pixels across.
     fn particle_items(&self, p: Particle, out: &mut Vec<Item>) {
         let Some((cx, depth, base_h)) = self.project(p.x, p.y) else {
             return;
         };
-        let r = (base_h.min(self.fb_h as f64) * 0.08).max(self.scale as f64);
+        let left = (p.life * 3.0).min(1.0);
+        let size = if p.look == Look::Glow { p.size * left } else { p.size };
+        let r = (base_h.min(self.fb_h as f64) * size).max(self.scale as f64);
         if cx + r <= 0.0 || cx - r >= self.fb_w as f64 {
             return;
         }
-        let alpha = (p.life.min(1.0) * 256.0) as u32;
-        out.push(Item::Dot { cx, cy: self.fb_h as f64 / 2.0, r, depth, color: p.color, alpha });
+        let cy = self.fb_h as f64 / 2.0 + (0.5 - p.z) * base_h;
+        // Its own light or the room's, and the fog in between either way.
+        let (own, lit) = match p.look {
+            Look::Glow => (256, self.env.lit([0; 3], self.env.fog_vis(depth), 1.0)),
+            Look::Solid | Look::Smoke => (0, self.sprite_lit(p.x, p.y, depth)),
+        };
+        let alpha = match p.look {
+            Look::Glow => 1.0,
+            Look::Solid => left,
+            Look::Smoke => p.life.min(1.0) * 0.7,
+        };
+        let c = p.color;
+        let color = crate::color::shade4([own, (c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF], &lit);
+        out.push(Item::Dot { cx, cy, r, depth, color, alpha: (alpha * 256.0) as u32, look: p.look });
     }
 
     /// This frame's sprite draw list: every enemy, pickup, fireball, barrel,

@@ -58,10 +58,30 @@ pub struct Barrel {
 pub struct Particle {
     pub x: f64,
     pub y: f64,
+    /// Height above the floor, in cells: a wall is 1 tall, the eye at 0.5.
+    pub z: f64,
     pub vx: f64,
     pub vy: f64,
+    pub vz: f64,
+    /// Downward pull, in cells per second squared. Smoke's is negative.
+    pub pull: f64,
+    /// Radius in cells.
+    pub size: f64,
     pub life: f64,
     pub color: u32,
+    pub look: Look,
+}
+
+/// How a particle is drawn, and how it goes away.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub enum Look {
+    /// Shines by itself and burns down to nothing: sparks, embers.
+    #[default]
+    Glow,
+    /// Lit by the room, and fades at the end: blood.
+    Solid,
+    /// Lit by the room, soft-edged and see-through.
+    Smoke,
 }
 
 #[derive(Clone, Copy, Default)]
