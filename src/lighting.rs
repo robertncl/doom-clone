@@ -8,9 +8,10 @@
 //! - **Decorations**: non-solid props stood against the walls.
 //! - **Lightmap**: light per spot on the floor, `LM_RES` samples per cell. It
 //!   starts from the theme's ambient, darkened where floor meets wall (ambient
-//!   occlusion), then adds every light source that can see the spot — walls
-//!   cast shadows. Light sources are sorted into layers so flames can flicker
-//!   and lava can pulse each frame without redoing the shadow tests.
+//!   occlusion), then adds every light source that can see the spot (wall
+//!   fixtures, lit props, ceiling lamps and lava) — walls cast shadows. Light
+//!   sources are sorted into layers so flames can flicker and lava can pulse
+//!   each frame without redoing the shadow tests.
 //!
 //! The environment is rebuilt whenever the level or the map changes (see
 //! [`Game::ensure_environment`]), so code that edits `cur_map` — tests do —
@@ -234,6 +235,9 @@ fn fixture_light(kind: usize) -> ([f64; 3], f64, bool) {
     }
 }
 
+/// Colour and radius of the pool of light under a [`FLAT_CEIL_LIGHT`] cell.
+const LAMP: ([f64; 3], f64) = ([0.50, 0.54, 0.60], 2.6);
+
 /// Light thrown by a decoration, if it gives any.
 pub fn decor_light(kind: usize) -> Option<([f64; 3], f64, bool)> {
     match kind {
@@ -410,6 +414,17 @@ impl Environment {
                 }
                 let phase = (h % 1000) as f64 * 0.0063;
                 env.decor.push(Decor { x, y, kind, phase });
+            }
+        }
+
+        // ---- ceiling lamps ----
+        // Last, because wall fixtures and props were spaced out from the
+        // lights placed before them, and a lamp overhead shouldn't move them.
+        for cy in 0..MAP_H {
+            for cx in 0..MAP_W {
+                if env.ceil_flat[cy * MAP_W + cx] == FLAT_CEIL_LIGHT as u8 && !is_wall(map, cx as i32, cy as i32) {
+                    env.lights.push(Light { x: cx as f64 + 0.5, y: cy as f64 + 0.5, color: LAMP.0, radius: LAMP.1, layer: LAYER_STEADY });
+                }
             }
         }
 
