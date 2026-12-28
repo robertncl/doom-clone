@@ -5,7 +5,7 @@
 use crate::constants::*;
 use crate::difficulty::{scale, SKILL_COUNT};
 use crate::game::Game;
-use crate::types::Enemy;
+use crate::types::{Enemy, Look, Particle};
 use std::f64::consts::PI;
 
 /// Distance from (px,py) to (tx,ty) if that point sits inside the shot's
@@ -30,19 +30,30 @@ pub(crate) fn shot_hit_dist(px: f64, py: f64, ang: f64, tx: f64, ty: f64) -> Opt
     }
 }
 
+/// How fast blood, sparks and embers fall, in cells per second squared. With
+/// walls some three metres tall this is about real gravity.
+const GRAVITY: f64 = 3.2;
+
+/// A number in 0..1 that follows from `v` without looking related to it; a
+/// different `k` gives a different one. Effects vary the height and size of
+/// their particles with this, from the random numbers they have already drawn.
+/// Drawing more would shift every roll that comes after, so a cosmetic change
+/// would alter how a seeded run plays out.
+fn scatter(v: f64, k: f64) -> f64 {
+    (v * k).rem_euclid(1.0)
+}
+
 impl Game {
-    pub(crate) fn spawn_particle(&mut self, x: f64, y: f64, vx: f64, vy: f64, life: f64, color: u32) {
-        for p in self.parts.iter_mut() {
-            if p.life <= 0.0 {
-                p.x = x;
-                p.y = y;
-                p.vx = vx;
-                p.vy = vy;
-                p.life = life;
-                p.color = color;
-                return;
-            }
+    /// Put `new` in the first free slot, or drop it if there is none.
+    fn add_particle(&mut self, new: Particle) {
+        if let Some(p) = self.parts.iter_mut().find(|p| p.life <= 0.0) {
+            *p = new;
         }
+    }
+
+    /// A glowing mote at eye height that drifts on the level until it fades.
+    pub(crate) fn spawn_particle(&mut self, x: f64, y: f64, vx: f64, vy: f64, life: f64, color: u32) {
+        self.add_particle(Particle { x, y, z: 0.5, vx, vy, size: 0.08, life, color, ..Particle::default() });
     }
 
     pub(crate) fn spawn_blood(&mut self, x: f64, y: f64, count: i32) {
@@ -50,14 +61,38 @@ impl Game {
             let a = self.rand_f64() * 2.0 * PI;
             let s = 0.3 + self.rand_f64() * 0.7;
             let life = 0.6 + self.rand_f64() * 0.4;
-            self.spawn_particle(x, y, a.cos() * s, a.sin() * s, life, 0xC02020);
+            self.add_particle(Particle {
+                x,
+                y,
+                z: 0.42 + 0.24 * scatter(a, 1237.0),
+                vx: a.cos() * s,
+                vy: a.sin() * s,
+                vz: 1.2 * scatter(a, 3571.0),
+                pull: GRAVITY,
+                size: 0.01 + 0.025 * scatter(life, 2711.0),
+                life,
+                color: 0xC02020,
+                look: Look::Solid,
+            });
         }
     }
 
     pub(crate) fn spawn_sparks(&mut self, x: f64, y: f64) {
         for _ in 0..6 {
             let a = self.rand_f64() * 2.0 * PI;
-            self.spawn_particle(x, y, a.cos() * 0.4, a.sin() * 0.4, 0.35, 0xFFE060);
+            self.add_particle(Particle {
+                x,
+                y,
+                z: 0.5,
+                vx: a.cos() * 0.4,
+                vy: a.sin() * 0.4,
+                vz: 1.4 * scatter(a, 3571.0) - 0.3,
+                pull: GRAVITY,
+                size: 0.012 + 0.014 * scatter(a, 1237.0),
+                life: 0.35,
+                color: 0xFFE060,
+                look: Look::Glow,
+            });
         }
     }
 
@@ -71,6 +106,12 @@ impl Game {
             p.y += p.vy * dt;
             p.vx *= 0.92;
             p.vy *= 0.92;
+            p.vz -= p.pull * dt;
+            p.z += p.vz * dt;
+            if p.z < 0.0 {
+                // Landed: lie there until it fades.
+                (p.z, p.vx, p.vy, p.vz) = (0.0, 0.0, 0.0, 0.0);
+            }
         }
     }
 
@@ -336,11 +377,35 @@ impl Game {
                 let s = 0.8 + self.rand_f64() * 2.2;
                 let life = 0.35 + self.rand_f64() * 0.5;
                 let c = if k % 3 == 0 { 0xFFF0A0 } else { 0xFF7020 };
-                self.spawn_particle(bx, by, a.cos() * s, a.sin() * s, life, c);
+                self.add_particle(Particle {
+                    x: bx,
+                    y: by,
+                    z: 0.36,
+                    vx: a.cos() * s,
+                    vy: a.sin() * s,
+                    vz: 0.3 + 1.7 * scatter(a, 3571.0),
+                    pull: GRAVITY,
+                    size: 0.02 + 0.04 * scatter(life, 2711.0),
+                    life,
+                    color: c,
+                    look: Look::Glow,
+                });
             }
             for _ in 0..6 {
                 let a = self.rand_f64() * 2.0 * PI;
-                self.spawn_particle(bx, by, a.cos() * 0.5, a.sin() * 0.5, 0.9, 0x404040);
+                self.add_particle(Particle {
+                    x: bx,
+                    y: by,
+                    z: 0.4,
+                    vx: a.cos() * 0.5,
+                    vy: a.sin() * 0.5,
+                    vz: 0.3 + 0.25 * scatter(a, 3571.0),
+                    pull: -0.2,
+                    size: 0.16 + 0.1 * scatter(a, 1237.0),
+                    life: 0.9,
+                    color: 0x404040,
+                    look: Look::Smoke,
+                });
             }
 
             // Falloff factor for a target `d` away: 1 at the centre, 0 at the edge.
@@ -443,7 +508,19 @@ impl Game {
                 self.pickups[i].alive = false;
                 for _ in 0..8 {
                     let a = self.rand_f64() * 2.0 * PI;
-                    self.spawn_particle(px, py, a.cos() * 0.3, a.sin() * 0.3, 0.4, color);
+                    self.add_particle(Particle {
+                        x: px,
+                        y: py,
+                        z: 0.28,
+                        vx: a.cos() * 0.3,
+                        vy: a.sin() * 0.3,
+                        vz: 0.3 + 0.6 * scatter(a, 3571.0),
+                        pull: 0.0,
+                        size: 0.012 + 0.016 * scatter(a, 1237.0),
+                        life: 0.4,
+                        color,
+                        look: Look::Glow,
+                    });
                 }
             }
         }

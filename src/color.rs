@@ -108,6 +108,13 @@ pub(crate) fn lerp_rgb(a: u32, b: u32, w: u32) -> u32 {
     ch(16) | ch(8) | ch(0)
 }
 
+/// The larger of `a` and `b` in each channel of two `0x00RRGGBB` colours.
+#[inline(always)]
+pub(crate) fn brighter(a: u32, b: u32) -> u32 {
+    let ch = |s: u32| ((a >> s) & 0xFF).max((b >> s) & 0xFF) << s;
+    ch(16) | ch(8) | ch(0)
+}
+
 /// Light a blended texel: colour × (light + own glow), plus fog, clamped.
 #[inline(always)]
 pub fn shade4(t: [u32; 4], lit: &Lit) -> u32 {

@@ -4,7 +4,7 @@
 use super::*;
 use crate::constants::*;
 use crate::entity::shot_hit_dist;
-use crate::types::Enemy;
+use crate::types::{Enemy, Look};
 
 // ---- hitscan alignment ----
 
@@ -64,6 +64,70 @@ fn blood_and_sparks_produce_particles() {
     let mut g = open_room();
     g.spawn_sparks(4.0, 4.0);
     assert_eq!(live_particles(&g), 6);
+}
+
+/// Mean height of the live particles.
+fn mean_height(g: &Game) -> f64 {
+    let live: Vec<f64> = g.parts.iter().filter(|p| p.life > 0.0).map(|p| p.z).collect();
+    live.iter().sum::<f64>() / live.len() as f64
+}
+
+#[test]
+fn blood_falls_and_lies_where_it_lands() {
+    let mut g = open_room();
+    g.spawn_blood(4.0, 4.0, 12);
+    assert!((0.4..0.7).contains(&mean_height(&g)), "it starts at body height");
+    let (mut landed, start) = (0, mean_height(&g));
+    for _ in 0..60 {
+        g.update_particles(1.0 / 60.0);
+        for p in g.parts.iter().filter(|p| p.life > 0.0) {
+            assert!((0.0..1.0).contains(&p.z), "a drop at height {}", p.z);
+            if p.z == 0.0 {
+                assert_eq!((p.vx, p.vy, p.vz), (0.0, 0.0, 0.0), "a drop on the floor stays put");
+                landed += 1;
+            }
+        }
+        if live_particles(&g) < 12 {
+            break;
+        }
+    }
+    assert!(landed > 0 && mean_height(&g) < start - 0.2, "blood should fall");
+}
+
+#[test]
+fn an_explosion_throws_embers_up_and_its_smoke_keeps_rising() {
+    let mut g = open_room();
+    put_barrel(&mut g, 0, 8.0, 8.0);
+    g.explode_barrel(0);
+    let of = |g: &Game, look: Look| g.parts.iter().filter(|p| p.life > 0.0 && p.look == look).map(|p| p.z).collect::<Vec<f64>>();
+    let (embers, smoke) = (of(&g, Look::Glow), of(&g, Look::Smoke));
+    assert_eq!((embers.len(), smoke.len()), (20, 6));
+    for _ in 0..18 {
+        g.update_particles(1.0 / 60.0);
+    }
+    let later = of(&g, Look::Glow);
+    let (lo, hi) = (later.iter().fold(9.0f64, |a, &b| a.min(b)), later.iter().fold(0.0f64, |a, &b| a.max(b)));
+    assert!(hi - lo > 0.3 && hi < 1.0, "embers should scatter in height, within the room ({lo:.2} to {hi:.2})");
+    assert!(of(&g, Look::Smoke).iter().zip(&smoke).all(|(now, then)| now > then), "smoke rises");
+}
+
+#[test]
+fn effects_draw_no_random_numbers_for_their_looks() {
+    // A seeded run must play out the same whatever its effects look like, so
+    // each particle's height and size come from numbers it draws anyway:
+    // three for a drop of blood or an ember, one for a spark or a puff.
+    let draws = |n: usize, effect: &dyn Fn(&mut Game)| {
+        let (mut g, mut plain) = (open_room(), open_room());
+        put_barrel(&mut g, 0, 12.0, 12.0);
+        effect(&mut g);
+        for _ in 0..n {
+            plain.rand_u32();
+        }
+        assert_eq!(g.rand_u32(), plain.rand_u32(), "expected {n} draws");
+    };
+    draws(8 * 3, &|g| g.spawn_blood(4.0, 4.0, 8));
+    draws(6, &|g| g.spawn_sparks(4.0, 4.0));
+    draws(20 * 3 + 6, &|g| g.explode_barrel(0));
 }
 
 // ---- fireballs ----
