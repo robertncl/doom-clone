@@ -434,3 +434,52 @@ fn a_floor_row_shows_the_ground_under_its_middle() {
     let last = (0..SCREEN_H).rfind(|y| tile[y * SCREEN_W + SCREEN_W / 2] != lava[y * SCREEN_W + SCREEN_W / 2]);
     assert_eq!(last, Some(266));
 }
+
+#[test]
+fn every_floor_pixel_shows_the_flat_of_the_cell_under_it() {
+    // A chequerboard of two flats has to match, pixel by pixel, a floor made
+    // wholly of whichever flat lies under that pixel. Runs of pixels in one
+    // cell share a texture lookup; this catches a run that spills into the
+    // next cell.
+    use crate::render::STAGE_FLATS;
+    use crate::theme::*;
+    let mut g = open_room();
+    for row in g.cur_map.iter_mut() {
+        row.fill(b'.');
+    }
+    g.set_scale(2);
+    g.update_lighting();
+    let is_lava = |cx: usize, cy: usize| cx < MAP_W && cy < MAP_H && (cx ^ cy) & 1 == 0;
+    let mut checked = 0;
+    for (px, py, angle) in [(8.0, 8.0, 0.785), (5.3, 6.1, 0.7), (2.5, 9.5, 5.6), (12.0, 3.0, 3.9)] {
+        (g.player.x, g.player.y, g.player.angle) = (px, py, angle);
+        let mut frame = |flat: &dyn Fn(usize) -> usize| {
+            for (i, f) in g.env.floor_flat.iter_mut().enumerate() {
+                *f = flat(i) as u8;
+            }
+            g.render_view(STAGE_FLATS);
+            g.pixels.clone()
+        };
+        let tile = frame(&|_| FLAT_TILE);
+        let lava = frame(&|_| FLAT_LAVA);
+        let both = frame(&|i| if is_lava(i % MAP_W, i / MAP_W) { FLAT_LAVA } else { FLAT_TILE });
+        let (w, h) = (g.fb_w, g.fb_h);
+        let half_plane = (FOV / 2.0).tan();
+        for y in h / 2 + 2..h - 200 {
+            let dist = h as f64 / 2.0 / ((y - h / 2) as f64 + 0.5);
+            for x in 0..w {
+                let across = ((2 * x + 1) as f64 / w as f64 - 1.0) * half_plane;
+                let wx = px + dist * (angle.cos() - angle.sin() * across);
+                let wy = py + dist * (angle.sin() + angle.cos() * across);
+                if (wx - wx.round()).abs() < 0.04 || (wy - wy.round()).abs() < 0.04 {
+                    continue; // within a coarse texel of the next cell
+                }
+                let i = y * w + x;
+                let want = if wx > 0.0 && wy > 0.0 && is_lava(wx as usize, wy as usize) { lava[i] } else { tile[i] };
+                assert_eq!(both[i], want, "pixel ({x}, {y}) from ({px}, {py}) at {angle}, over cell ({wx:.2}, {wy:.2})");
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 500_000, "only {checked} pixels compared");
+}
