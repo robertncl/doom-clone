@@ -72,8 +72,10 @@ pub const WV_LIGHT: usize = 2;
 pub const WV_WORN: usize = 3;
 
 /// Sky panorama size: `SKY_W` texels around the full circle, and one row per
-/// screen row above the horizon (the camera never pitches).
-pub const SKY_W: usize = 1024;
+/// screen row above the horizon (the camera never pitches). In the middle of
+/// the view a texel is then 0.85 pixels wide and 1 tall at 640x400, close
+/// enough to square that a star is a dot and not a dash.
+pub const SKY_W: usize = 4096;
 pub const SKY_H: usize = SCREEN_H / 2;
 pub type SkyTex = [u32; SKY_W * SKY_H];
 
@@ -1077,130 +1079,163 @@ fn sky_gradient(stops: &[(f64, [f64; 3])], t: f64) -> [f64; 3] {
     stops[stops.len() - 1].1
 }
 
-/// Height (in rows) of a wrapping ridge line at column `u`: the skyline of
-/// distant hills, spires or ruins.
+/// Columns the skies are laid out in, all the way around. Clouds, hills and
+/// the places of the sun and moon use these, whatever `SKY_W` is.
+const SKY_COLS: f64 = 1024.0;
+
+/// Height (in rows) of a wrapping ridge line at layout column `u`: the skyline
+/// of distant hills, spires or ruins.
 fn ridge(u: f64, base: f64, amp: f64, period: i32, seed: i32) -> f64 {
-    base + amp * pfbm(u / SKY_W as f64 * period as f64, 0.5, period, 4, seed)
+    base + amp * pfbm(u / SKY_COLS * period as f64, 0.5, period, 4, seed)
 }
 
-fn build_sky(id: usize) -> Box<SkyTex> {
-    let mut out = vec![0u32; SKY_W * SKY_H];
-    let h = SKY_H as f64;
-    for r in 0..SKY_H {
-        for u in 0..SKY_W {
-            let uf = u as f64;
-            let t = r as f64 / (h - 1.0); // 0 top .. 1 horizon
-            let up = h - 1.0 - r as f64; // rows above the horizon
-            let x = uf / SKY_W as f64; // 0..1 around the circle
-            let c = match id {
-                SKY_DUSK => {
-                    let mut c = sky_gradient(
-                        &[(0.0, [34.0, 22.0, 64.0]), (0.55, [128.0, 56.0, 96.0]), (0.85, [226.0, 120.0, 84.0]), (1.0, [252.0, 176.0, 96.0])],
-                        t,
-                    );
-                    // Long, flat clouds lit from below by the setting sun.
-                    let cl = pfbm(x * 6.0, r as f64 / 16.0, 6, 4, 5);
-                    let band = smoothstep(0.15, 0.4, t) * (1.0 - smoothstep(0.7, 0.9, t));
-                    let dens = smoothstep(0.52, 0.75, cl) * band;
-                    let lit = [236.0, 120.0, 92.0];
-                    let shadow = [96.0, 58.0, 98.0];
-                    let k = smoothstep(0.0, 1.0, t * 1.4 - 0.2);
-                    for i in 0..3 {
-                        let cc = shadow[i] + (lit[i] - shadow[i]) * k;
-                        c[i] += (cc - c[i]) * dens;
-                    }
-                    // The sun, low on the horizon, with a soft halo.
-                    let (sx, sy) = (uf - 300.0, r as f64 - 176.0);
-                    let sd = (sx * sx + sy * sy).sqrt();
-                    let halo = (1.0 - sd / 90.0).max(0.0).powi(2) * 0.6;
-                    for (i, s) in [255.0, 220.0, 150.0].iter().enumerate() {
-                        c[i] += (s - c[i]) * if sd < 13.0 { 1.0 } else { halo };
-                    }
-                    // Two ridges of hills, the near one darker.
-                    if up < ridge(uf, 6.0, 26.0, 7, 11) {
-                        c = [44.0, 24.0, 52.0];
-                    } else if up < ridge(uf, 14.0, 34.0, 5, 12) {
-                        c = [92.0, 52.0, 86.0];
-                    }
-                    c
-                }
-                SKY_HELL => {
-                    let mut c = sky_gradient(
-                        &[(0.0, [26.0, 3.0, 6.0]), (0.5, [94.0, 14.0, 12.0]), (0.85, [196.0, 52.0, 18.0]), (1.0, [240.0, 110.0, 30.0])],
-                        t,
-                    );
-                    // Churning clouds: warped fbm, dark billows over the glow.
-                    let warp = pfbm(x * 4.0, r as f64 / 30.0, 4, 3, 21) * 2.0;
-                    let cl = pfbm(x * 8.0 + warp, r as f64 / 20.0 + warp, 8, 4, 23);
-                    let dark = smoothstep(0.45, 0.7, cl) * (1.0 - t * 0.6);
-                    let hot = smoothstep(0.7, 0.85, cl) * t;
-                    c = c.map(|v| v * (1.0 - 0.7 * dark));
-                    c[0] += (255.0 - c[0]) * hot * 0.5;
-                    c[1] += (120.0 - c[1]) * hot * 0.4;
-                    // Black spires along the horizon.
-                    let spire = (pnoise(uf / 8.0, 0.3, (SKY_W / 8) as i32, 31) - 0.5).max(0.0) * 80.0;
-                    if up < ridge(uf, 4.0, 18.0, 9, 33) + spire {
-                        c = [18.0, 4.0, 4.0];
-                    }
-                    c
-                }
-                SKY_NIGHT => {
-                    let mut c = sky_gradient(&[(0.0, [3.0, 5.0, 16.0]), (0.7, [14.0, 22.0, 52.0]), (1.0, [34.0, 50.0, 88.0])], t);
-                    // Stars, thinning towards the horizon haze.
-                    let hs = hash2(u as i32 * 7 + 3, r as i32 * 13 + 1);
-                    if hs > 252 && t < 0.8 {
-                        let b = 140.0 + (hash2(u as i32, r as i32) % 115) as f64;
-                        c = [b, b, b * 1.05];
-                    }
-                    // Wisps of cloud.
-                    let cl = pfbm(x * 5.0, r as f64 / 14.0, 5, 4, 41);
-                    let dens = smoothstep(0.58, 0.8, cl) * 0.5;
-                    for (i, w) in [70.0, 80.0, 104.0].iter().enumerate() {
-                        c[i] += (w - c[i]) * dens;
-                    }
-                    // The moon, with a glow and a few darker maria.
-                    let (mx, my) = (uf - 700.0, r as f64 - 48.0);
-                    let md = (mx * mx + my * my).sqrt();
-                    if md < 13.0 {
-                        let maria = pnoise(mx / 4.0 + 10.0, my / 4.0 + 10.0, 1000, 43);
-                        let m = 0.85 + 0.15 * (1.0 - smoothstep(0.45, 0.65, maria));
-                        c = [232.0 * m, 230.0 * m, 210.0 * m];
-                    } else {
-                        let halo = (1.0 - md / 70.0).max(0.0).powi(2) * 0.35;
-                        for (i, w) in [180.0, 190.0, 210.0].iter().enumerate() {
-                            c[i] += (w - c[i]) * halo;
-                        }
-                    }
-                    // A treeline: a ragged ridge with spiky tops.
-                    let spikes = (hash2(u as i32 / 3, 51) % 9) as f64;
-                    if up < ridge(uf, 8.0, 16.0, 6, 53) + spikes {
-                        c = [6.0, 8.0, 14.0];
-                    }
-                    c
-                }
-                _ => {
-                    // SKY_EMBER: smoke over a burning horizon, with ash.
-                    let mut c = sky_gradient(
-                        &[(0.0, [20.0, 14.0, 12.0]), (0.6, [56.0, 30.0, 20.0]), (0.9, [150.0, 60.0, 22.0]), (1.0, [230.0, 120.0, 40.0])],
-                        t,
-                    );
-                    let smoke = pfbm(x * 6.0, r as f64 / 18.0, 6, 5, 61);
-                    let plume = smoothstep(0.4, 0.75, smoke);
-                    c = c.map(|v| v * (1.0 - 0.6 * plume * (1.0 - t * 0.5)));
-                    if hash2(u as i32 * 3 + 7, r as i32 * 5 + 9) > 253 {
-                        c = [255.0, 140.0 + (hash2(u as i32, 3) % 80) as f64, 40.0];
-                    }
-                    if up < ridge(uf, 5.0, 30.0, 4, 63) {
-                        // Volcano flanks with a glowing seam near the summit line.
-                        let top = ridge(uf, 5.0, 30.0, 4, 63);
-                        c = if top - up < 1.5 { [200.0, 70.0, 20.0] } else { [14.0, 8.0, 6.0] };
-                    }
-                    c
-                }
-            };
-            out[r * SKY_W + u] = rgb(c[0], c[1], c[2]);
-        }
+/// Whether texel `(u, r)` holds a point of light (a star, an ember), which
+/// `n` in every 65536 do.
+fn speck(u: i32, r: i32, n: i32) -> bool {
+    hash2(u * 7 + 3, r * 13 + 1) * 256 + hash2(u * 3 + 7, r * 5 + 9) < n
+}
+
+/// Lay `over` on `c` with coverage `a`, 0..1.
+fn cover(c: &mut [f64; 3], over: [f64; 3], a: f64) {
+    for i in 0..3 {
+        c[i] += (over[i] - c[i]) * a.clamp(0.0, 1.0);
     }
+}
+
+/// Heights of a sky's two skylines, the nearer one first, at texel column `u`.
+fn skylines(id: usize, u: usize) -> [f64; 2] {
+    let uf = u as f64 / SKY_W as f64 * SKY_COLS;
+    match id {
+        SKY_DUSK => [ridge(uf, 6.0, 26.0, 7, 11), ridge(uf, 14.0, 34.0, 5, 12)],
+        SKY_HELL => {
+            let spire = (pnoise(uf / 8.0, 0.3, SKY_COLS as i32 / 8, 31) - 0.5).max(0.0) * 80.0;
+            [ridge(uf, 4.0, 18.0, 9, 33) + spire, 0.0]
+        }
+        SKY_NIGHT => {
+            // Pointed treetops, each `TREE` texels across.
+            const TREE: usize = 8;
+            let tall = 3.0 + (hash2((u / TREE) as i32, 51) % 10) as f64;
+            let from_tip = ((u % TREE) as f64 + 0.5 - TREE as f64 / 2.0).abs() / (TREE as f64 / 2.0);
+            [ridge(uf, 8.0, 16.0, 6, 53) + tall * (1.0 - from_tip), 0.0]
+        }
+        _ => [ridge(uf, 5.0, 30.0, 4, 63), 0.0],
+    }
+}
+
+/// Paint row `r` of sky `id`, given its skylines.
+fn sky_row(id: usize, r: usize, lines: &[[f64; 2]], row: &mut [u32]) {
+    let h = SKY_H as f64;
+    let t = r as f64 / (h - 1.0); // 0 top .. 1 horizon
+    let up = h - 1.0 - r as f64; // rows above the horizon
+    // Rows a layout column is wide in the middle of the view, for measuring
+    // round things.
+    let col = std::f64::consts::TAU / SKY_COLS * (SCREEN_W as f64 / 2.0) / (FOV / 2.0).tan();
+    for (u, (px, line)) in row.iter_mut().zip(lines).enumerate() {
+        let uf = u as f64 / SKY_W as f64 * SKY_COLS;
+        let x = uf / SKY_COLS; // 0..1 around the circle
+        let from = |cu: f64, cr: f64| ((uf - cu) * col).hypot(r as f64 - cr);
+        // How much of this texel each skyline covers.
+        let [near, far] = line.map(|l| l - up);
+        let c = match id {
+            SKY_DUSK => {
+                let mut c = sky_gradient(
+                    &[(0.0, [34.0, 22.0, 64.0]), (0.55, [128.0, 56.0, 96.0]), (0.85, [226.0, 120.0, 84.0]), (1.0, [252.0, 176.0, 96.0])],
+                    t,
+                );
+                // Long, flat clouds lit from below by the setting sun.
+                let cl = pfbm(x * 6.0, r as f64 / 16.0, 6, 4, 5);
+                let band = smoothstep(0.15, 0.4, t) * (1.0 - smoothstep(0.7, 0.9, t));
+                let dens = smoothstep(0.52, 0.75, cl) * band;
+                let lit = [236.0, 120.0, 92.0];
+                let shadow = [96.0, 58.0, 98.0];
+                let k = smoothstep(0.0, 1.0, t * 1.4 - 0.2);
+                cover(&mut c, std::array::from_fn(|i| shadow[i] + (lit[i] - shadow[i]) * k), dens);
+                // The sun, low on the horizon, with a soft halo.
+                let sd = from(300.0, 164.0);
+                let sun = [255.0, 220.0, 150.0];
+                cover(&mut c, [255.0, 176.0, 104.0], (1.0 - sd / 110.0).max(0.0).powi(2) * 0.7);
+                cover(&mut c, sun, 20.5 - sd);
+                // Two ridges of hills, the near one darker.
+                cover(&mut c, [92.0, 52.0, 86.0], far);
+                cover(&mut c, [44.0, 24.0, 52.0], near);
+                c
+            }
+            SKY_HELL => {
+                let mut c = sky_gradient(
+                    &[(0.0, [26.0, 3.0, 6.0]), (0.5, [94.0, 14.0, 12.0]), (0.85, [196.0, 52.0, 18.0]), (1.0, [240.0, 110.0, 30.0])],
+                    t,
+                );
+                // Churning clouds: warped fbm, dark billows over the glow.
+                let warp = pfbm(x * 4.0, r as f64 / 30.0, 4, 3, 21) * 2.0;
+                let cl = pfbm(x * 8.0 + warp, r as f64 / 20.0 + warp, 8, 4, 23);
+                let dark = smoothstep(0.45, 0.7, cl) * (1.0 - t * 0.6);
+                let hot = smoothstep(0.7, 0.85, cl) * t;
+                c = c.map(|v| v * (1.0 - 0.7 * dark));
+                c[0] += (255.0 - c[0]) * hot * 0.5;
+                c[1] += (120.0 - c[1]) * hot * 0.4;
+                // Black spires along the horizon.
+                cover(&mut c, [18.0, 4.0, 4.0], near);
+                c
+            }
+            SKY_NIGHT => {
+                let mut c = sky_gradient(&[(0.0, [3.0, 5.0, 16.0]), (0.7, [14.0, 22.0, 52.0]), (1.0, [34.0, 50.0, 88.0])], t);
+                // Stars, thinning towards the horizon haze.
+                if speck(u as i32, r as i32, 260) && t < 0.8 {
+                    let b = 140.0 + (hash2(u as i32, r as i32) % 115) as f64;
+                    c = [b, b, b * 1.05];
+                }
+                // Wisps of cloud.
+                let cl = pfbm(x * 5.0, r as f64 / 14.0, 5, 4, 41);
+                cover(&mut c, [70.0, 80.0, 104.0], smoothstep(0.58, 0.8, cl) * 0.5);
+                // The moon, with a glow and a few darker maria.
+                let md = from(700.0, 52.0);
+                cover(&mut c, [180.0, 190.0, 210.0], (1.0 - md / 110.0).max(0.0).powi(2) * 0.35);
+                let maria = pnoise((uf - 700.0) * col / 6.0 + 10.0, (r as f64 - 52.0) / 6.0 + 10.0, 1000, 43);
+                let m = 0.85 + 0.15 * (1.0 - smoothstep(0.45, 0.65, maria));
+                cover(&mut c, [232.0 * m, 230.0 * m, 210.0 * m], 18.5 - md);
+                // A treeline: a ragged ridge with spiky tops.
+                cover(&mut c, [6.0, 8.0, 14.0], near);
+                c
+            }
+            _ => {
+                // SKY_EMBER: smoke over a burning horizon, with ash.
+                let mut c = sky_gradient(
+                    &[(0.0, [20.0, 14.0, 12.0]), (0.6, [56.0, 30.0, 20.0]), (0.9, [150.0, 60.0, 22.0]), (1.0, [230.0, 120.0, 40.0])],
+                    t,
+                );
+                let smoke = pfbm(x * 6.0, r as f64 / 18.0, 6, 5, 61);
+                let plume = smoothstep(0.4, 0.75, smoke);
+                c = c.map(|v| v * (1.0 - 0.6 * plume * (1.0 - t * 0.5)));
+                if speck(u as i32, r as i32, 170) {
+                    c = [255.0, 140.0 + (hash2(u as i32, 3) % 80) as f64, 40.0];
+                }
+                // Volcano flanks with a glowing seam near the summit line.
+                cover(&mut c, [200.0, 70.0, 20.0], near);
+                cover(&mut c, [14.0, 8.0, 6.0], near - 1.5);
+                c
+            }
+        };
+        *px = rgb(c[0], c[1], c[2]);
+    }
+}
+
+/// Paint sky `id`, its rows shared out over the machine's cores: this runs
+/// when a level first shows the sky, between two frames.
+fn build_sky(id: usize) -> Box<SkyTex> {
+    let lines: Vec<[f64; 2]> = (0..SKY_W).map(|u| skylines(id, u)).collect();
+    let mut out = vec![0u32; SKY_W * SKY_H];
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 16);
+    let share = SKY_H.div_ceil(threads);
+    std::thread::scope(|s| {
+        for (i, rows) in out.chunks_mut(share * SKY_W).enumerate() {
+            let lines = &lines;
+            s.spawn(move || {
+                for (j, row) in rows.chunks_mut(SKY_W).enumerate() {
+                    sky_row(id, i * share + j, lines, row);
+                }
+            });
+        }
+    });
     out.into_boxed_slice().try_into().expect("sky buffer size mismatch")
 }
 

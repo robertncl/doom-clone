@@ -331,7 +331,50 @@ fn every_sky_is_built_and_distinct() {
     assert!(std::ptr::eq(sky(99), sky(SKY_COUNT - 1)), "an unknown id clamps");
 }
 
+#[test]
+fn a_sky_joins_up_behind_you() {
+    // The panorama wraps, so its last column has to run on into its first
+    // no more abruptly than any column runs into the next.
+    for id in 0..SKY_COUNT {
+        let sk = sky(id);
+        let step = |a: usize, b: usize| {
+            let far_apart = |r: &usize| [16, 8, 0].iter().any(|s| ((sk[r * SKY_W + a] >> s) & 0xFF).abs_diff((sk[r * SKY_W + b] >> s) & 0xFF) > 12);
+            (0..SKY_H).filter(far_apart).count()
+        };
+        let usual = (0..SKY_W - 1).step_by(41).map(|u| step(u, u + 1)).max().unwrap();
+        assert!(step(SKY_W - 1, 0) <= usual.max(4), "sky {id} has a seam: {} rows jump, {usual} elsewhere", step(SKY_W - 1, 0));
+    }
+}
+
 // ---- rendering with the environment ----
+
+#[test]
+fn the_moon_is_round_and_the_stars_are_dots() {
+    // Face the moon across an open room and measure its disc on the screen
+    // from its centre. The panorama once had so few columns that everything
+    // on it came out 3.4 times as wide as it was tall.
+    let mut g = open_room();
+    g.player.x = 8.0;
+    g.player.y = 8.0;
+    g.update_lighting();
+    g.env.sky = Some(SKY_NIGHT);
+    let (moon_turn, moon_row) = (700.0 / 1024.0, 52);
+    g.player.angle = moon_turn * std::f64::consts::TAU;
+    g.render_view(crate::render::STAGE_ALL);
+    let on_moon = |x: usize, y: usize| {
+        let c = g.pixels[y * SCREEN_W + x];
+        (c >> 16) & 0xFF > 185 && (c >> 16) & 0xFF > c & 0xFF // stars are bluish
+    };
+    let (cx, cy) = (SCREEN_W / 2, moon_row);
+    assert!(on_moon(cx, cy), "the moon should be dead ahead");
+    let wide = (0..cx).rev().take_while(|&x| on_moon(x, cy)).count() + (cx..SCREEN_W).take_while(|&x| on_moon(x, cy)).count();
+    let tall = (0..cy).rev().take_while(|&y| on_moon(cx, y)).count() + (cy..SCREEN_H).take_while(|&y| on_moon(cx, y)).count();
+    assert!(wide.abs_diff(tall) <= 2 && tall > 30, "the moon is {wide} pixels wide and {tall} tall");
+    // A star is one texel, so its shape is a texel's.
+    let texel_w = std::f64::consts::TAU / SKY_W as f64 * (SCREEN_W as f64 / 2.0) / (FOV / 2.0).tan();
+    let texel_h = (SCREEN_H / 2) as f64 / SKY_H as f64;
+    assert!((0.75..1.34).contains(&(texel_w / texel_h)), "sky texels are {texel_w:.2} by {texel_h:.2} pixels");
+}
 
 #[test]
 fn the_sky_stays_put_as_you_walk() {
