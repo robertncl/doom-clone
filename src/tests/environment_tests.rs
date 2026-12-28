@@ -137,7 +137,11 @@ fn decorations_stand_on_open_floor_against_a_wall_and_out_of_the_way() {
             let (cx, cy) = (d.x as i32, d.y as i32);
             assert!(!is_wall(&map, cx, cy) && map[cy as usize][cx as usize] != b'~');
             assert!(!keep.contains(&(cx, cy)), "a prop in a cell that must stay clear");
-            assert!([(-1, 0), (1, 0), (0, -1), (0, 1)].iter().any(|(dx, dy)| is_wall(&map, cx + dx, cy + dy)));
+            // Up against a wall, and never halfway between two: in a corridor
+            // that would be right in the player's path.
+            let (ox, oy) = (d.x - cx as f64 - 0.5, d.y - cy as f64 - 0.5);
+            let hugs = |dx: i32, dy: i32| is_wall(&map, cx + dx, cy + dy) && ox * dx as f64 + oy * dy as f64 > 0.2;
+            assert!([(-1, 0), (1, 0), (0, -1), (0, 1)].iter().any(|&(dx, dy)| hugs(dx, dy)), "level {}: a prop adrift at ({}, {})", n + 1, d.x, d.y);
             assert!(THEMES[n].decor.iter().any(|t| t.0 == d.kind), "a prop the theme didn't ask for");
             for e in &env.decor[i + 1..] {
                 assert!((d.x - e.x).hypot(d.y - e.y) >= 2.4);

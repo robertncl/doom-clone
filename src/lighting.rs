@@ -374,8 +374,12 @@ impl Environment {
                     break;
                 }
                 // Hug the wall(s): shift from the cell centre towards each.
+                // In a corridor the two shifts would cancel and leave the
+                // prop standing in the way, so there pick one side.
+                let facing = walls.len() == 2 && walls[0].0 + walls[1].0 == 0 && walls[0].1 + walls[1].1 == 0;
+                let hug = if facing { &walls[(h >> 20) as usize % 2..][..1] } else { &walls[..] };
                 let (mut x, mut y) = (cx as f64 + 0.5, cy as f64 + 0.5);
-                for (dx, dy) in &walls {
+                for (dx, dy) in hug {
                     x += *dx as f64 * 0.24;
                     y += *dy as f64 * 0.24;
                 }
