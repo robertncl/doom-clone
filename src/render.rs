@@ -226,6 +226,59 @@ fn column_angles(w: usize) -> &'static [f64] {
     })
 }
 
+/// One floor or ceiling pixel, as the values that change by a fixed step from
+/// each pixel to the next: its texture position, the offset between its taps,
+/// and its light (with 8 fractional bits).
+#[derive(Clone, Copy)]
+struct FlatPx {
+    u: i64,
+    v: i64,
+    qu: i64,
+    qv: i64,
+    light: [i32; 3],
+}
+
+impl FlatPx {
+    /// Move on to the next pixel.
+    #[inline(always)]
+    fn advance(&mut self, step: &FlatPx) {
+        self.u += step.u;
+        self.v += step.v;
+        self.qu += step.qu;
+        self.qv += step.qv;
+        for c in 0..3 {
+            self.light[c] += step.light[c];
+        }
+    }
+
+    /// The pixel's colour: `1 << taps_log2` samples of `tex` spread over its
+    /// depth, lit. `base` carries the row's fog and glow.
+    #[inline(always)]
+    fn paint(&self, tex: &[u32], bits: u32, taps_log2: u32, base: &Lit) -> u32 {
+        let lit = Lit { k: self.light.map(|c| (c >> 8) as u32), ke: base.ke, add: base.add };
+        let mut sum = [0u32; 4];
+        let n = 1i64 << taps_log2;
+        let mut k = 1 - n;
+        while k < n {
+            let t = fetch_bilinear(tex, bits, self.u + k * self.qu, self.v + k * self.qv);
+            for c in 0..4 {
+                sum[c] += t[c];
+            }
+            k += 2;
+        }
+        shade4(sum.map(|c| c >> taps_log2), &lit)
+    }
+
+    /// Paint all of `row`, whose every pixel shows `tex`.
+    #[inline(always)]
+    fn paint_run(mut self, step: &FlatPx, row: &mut [u32], tex: &[u32], bits: u32, taps_log2: u32, base: &Lit) {
+        for px in row {
+            *px = self.paint(tex, bits, taps_log2, base);
+            self.advance(step);
+        }
+    }
+}
+
 impl View<'_> {
     /// Render rows `y0..` of the frame into `band` (whole rows).
     fn render_band(&self, band: &mut [u32], y0: usize, stages: u8) {
@@ -377,44 +430,45 @@ impl View<'_> {
                 }
             }
             // Light interpolation in 8 extra fractional bits.
-            let mut lf = edge[s].map(|c| c << 8);
-            let dl: [i32; 3] = std::array::from_fn(|c| ((edge[s + 1][c] - edge[s][c]) << 8) / span as i32);
-            // `x` indexes the wall extents as well as the row.
-            #[allow(clippy::needless_range_loop)]
-            for x in xs..xs + span {
-                if all_open || !covered(x) {
-                    let cx = (fu >> FP_BITS) >> bits;
-                    let cy = (fv >> FP_BITS) >> bits;
-                    let ci = if (cx as u64) < MAP_W as u64 && (cy as u64) < MAP_H as u64 {
-                        cy as usize * MAP_W + cx as usize
-                    } else {
-                        OUTSIDE
-                    };
-                    let lit = Lit { k: lf.map(|c| (c >> 8) as u32), ke: base.ke, add: base.add };
-                    let t = if taps_log2 == 0 {
-                        fetch_bilinear(texes[ci], bits, fu, fv)
-                    } else {
-                        // One texture for all taps: the centre's cell.
-                        let mut sum = [0u32; 4];
-                        let n = 1i64 << taps_log2;
-                        let mut k = 1 - n;
-                        while k < n {
-                            let t = fetch_bilinear(texes[ci], bits, fu + k * qu, fv + k * qv);
-                            for c in 0..4 {
-                                sum[c] += t[c];
-                            }
-                            k += 2;
-                        }
-                        sum.map(|c| c >> taps_log2)
-                    };
-                    out[x] = shade4(t, &lit);
+            let step = FlatPx { u: du, v: dv, qu: dqu, qv: dqv, light: std::array::from_fn(|c| ((edge[s + 1][c] - edge[s][c]) << 8) / span as i32) };
+            let mut p = FlatPx { u: fu, v: fv, qu, qv, light: edge[s].map(|c| c << 8) };
+            fu += du * span as i64;
+            fv += dv * span as i64;
+            qu += dqu * span as i64;
+            qv += dqv * span as i64;
+            // The floor position moves in a straight line, so if the span
+            // starts and ends in one map cell it never leaves it, and one
+            // texture does for all of it. Close up, nearly every span is
+            // like that, and most have no wall in them either. (Outside is
+            // not one cell: between two points there a line can cut across a
+            // corner of the map.)
+            let cell = |u: i64, v: i64| {
+                let (cx, cy) = ((u >> FP_BITS) >> bits, (v >> FP_BITS) >> bits);
+                if (cx as u64) < MAP_W as u64 && (cy as u64) < MAP_H as u64 {
+                    cy as usize * MAP_W + cx as usize
+                } else {
+                    OUTSIDE
                 }
-                fu += du;
-                fv += dv;
-                qu += dqu;
-                qv += dqv;
-                for c in 0..3 {
-                    lf[c] += dl[c];
+            };
+            let first = cell(p.u, p.v);
+            let one_cell = first != OUTSIDE && first == cell(fu - du, fv - dv);
+            let row = &mut out[xs..xs + span];
+            if one_cell && all_open {
+                // Naming the counts gets each its own loop, compiled for just
+                // that many taps, which is most of what this path saves.
+                let tex = texes[first];
+                match taps_log2 {
+                    0 => p.paint_run(&step, row, tex, bits, 0, &base),
+                    1 => p.paint_run(&step, row, tex, bits, 1, &base),
+                    2 => p.paint_run(&step, row, tex, bits, 2, &base),
+                    n => p.paint_run(&step, row, tex, bits, n, &base),
+                }
+            } else {
+                for (i, px) in row.iter_mut().enumerate() {
+                    if all_open || !covered(xs + i) {
+                        *px = p.paint(texes[cell(p.u, p.v)], bits, taps_log2, &base);
+                    }
+                    p.advance(&step);
                 }
             }
         }
