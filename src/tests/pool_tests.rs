@@ -8,7 +8,7 @@ use std::sync::Mutex;
 #[test]
 fn every_thread_runs_the_task_once_per_run() {
     for threads in [1, 2, 5, 8] {
-        let pool = Pool::new(threads);
+        let mut pool = Pool::new(threads);
         assert_eq!(pool.threads(), threads);
         for _ in 0..50 {
             let calls = AtomicUsize::new(0);
@@ -26,7 +26,7 @@ fn every_thread_runs_the_task_once_per_run() {
 #[test]
 fn a_task_can_borrow_from_the_caller_and_share_out_work() {
     // The render loop's shape: borrowed data, and a queue the threads drain.
-    let pool = Pool::new(4);
+    let mut pool = Pool::new(4);
     let mut out = vec![0u32; 1000];
     let queue = Mutex::new(out.chunks_mut(7).enumerate());
     let base = 3u32;
@@ -43,7 +43,7 @@ fn a_task_can_borrow_from_the_caller_and_share_out_work() {
 
 #[test]
 fn waking_without_running_is_harmless() {
-    let pool = Pool::new(3);
+    let mut pool = Pool::new(3);
     pool.wake();
     pool.wake();
     let calls = AtomicUsize::new(0);
@@ -57,7 +57,7 @@ fn waking_without_running_is_harmless() {
 
 #[test]
 fn a_panicking_helper_is_reported_and_the_pool_keeps_working() {
-    let pool = Pool::new(3);
+    let mut pool = Pool::new(3);
     let caller = std::thread::current().id();
     let hit = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         pool.run(&|| {
@@ -72,6 +72,19 @@ fn a_panicking_helper_is_reported_and_the_pool_keeps_working() {
         calls.fetch_add(1, Ordering::SeqCst);
     });
     assert_eq!(calls.load(Ordering::SeqCst), 3);
+}
+
+#[test]
+fn running_a_task_needs_the_pool_to_itself() {
+    // `run` lends a borrowed closure to other threads, which is only sound
+    // with one task at a time. The signature is what enforces that, so pin
+    // it: this line stops compiling if `run` goes back to taking `&self`.
+    let run: fn(&mut Pool, &(dyn Fn() + Sync)) = Pool::run;
+    let calls = AtomicUsize::new(0);
+    run(&mut Pool::new(2), &|| {
+        calls.fetch_add(1, Ordering::SeqCst);
+    });
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
 }
 
 #[test]

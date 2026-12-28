@@ -15,6 +15,12 @@
 //! erased to hand it across threads, and `run` does not return, or unwind,
 //! until every helper is done with it. That is the contract
 //! `std::thread::scope` keeps, and what makes the borrow sound.
+//!
+//! The pool has room for one task at a time, so `run` takes `&mut self`. With
+//! `&self`, two threads could call it at once, or a task could call it again:
+//! the second call would overwrite the first one's task and count of busy
+//! helpers, and either call could then return while a helper was still using
+//! the closure it had lent.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -103,7 +109,10 @@ impl Pool {
     /// Call `task` once on every thread of the pool, the caller's included,
     /// and return when every call has finished. A panic in a helper's call is
     /// raised again here, once all calls are done.
-    pub fn run(&self, task: &(dyn Fn() + Sync)) {
+    ///
+    /// `&mut self` is part of what makes this sound, not a convenience: it
+    /// rules out a second `run` while this one's task is lent out.
+    pub fn run(&mut self, task: &(dyn Fn() + Sync)) {
         if self.helpers.is_empty() {
             task();
             return;
@@ -111,7 +120,9 @@ impl Pool {
         let sh = &*self.shared;
         // SAFETY: only the lifetime changes. `_done` waits, on return and on
         // unwind alike, until no helper is using the task any more, so every
-        // use of the pointer happens while `task` is still borrowed here.
+        // use of the pointer happens while `task` is still borrowed here. No
+        // other `run` can replace the task or reset `busy` in the meantime,
+        // because this one holds the pool exclusively.
         let erased = unsafe { std::mem::transmute::<&(dyn Fn() + Sync), &'static (dyn Fn() + Sync)>(task) };
         *lock(&sh.task) = Some(TaskPtr(erased));
         *lock(&sh.caller) = Some(std::thread::current());
