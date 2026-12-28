@@ -398,6 +398,22 @@ fn every_glyph_is_distinct_and_n_is_not_d() {
 }
 
 #[test]
+fn q_is_an_o_with_a_tail_and_not_a_4() {
+    // Q used to close its bowl with a full bar and hang one block under the
+    // right end, which is how a 4 is drawn: the title screen offered "4UIT".
+    use crate::hud::{ALPHA_GLYPH, DIGIT_GLYPH};
+    let letter = |c: u8| ALPHA_GLYPH[(c - b'A') as usize];
+    let (q, o, four) = (letter(b'Q'), letter(b'O'), DIGIT_GLYPH[4]);
+    for row in 0..3 {
+        assert_eq!(glyph_row(q, row), glyph_row(o, row), "row {row} of Q should be O's");
+    }
+    assert_eq!(glyph_row(q, 4), [false, false, true], "the tail ends in the corner");
+    // What sets a 4 apart is the full bar with the stem under it.
+    assert_eq!(glyph_row(four, 2), [true; 3]);
+    assert!((1..5).all(|row| glyph_row(q, row) != [true; 3]), "Q should have no bar below its top");
+}
+
+#[test]
 fn the_muzzle_flash_only_ever_adds_light() {
     // It used to be an opaque disc whose rim was nearly black, so firing in a
     // bright room drew a dark ring round the muzzle.
