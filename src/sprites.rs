@@ -8,7 +8,7 @@
 //! once into a cached, mipmapped raster (see [`bank`]), and drawing is a
 //! bilinear lookup plus lighting from the level's lightmap.
 
-use crate::color::{blend4, brighter, lerp_rgb, make_color, shade4, Lit, FP_BITS, FP_ONE};
+use crate::color::{blend4, lerp_rgb, make_color, Lit, FP_BITS, FP_ONE};
 use crate::constants::*;
 use crate::game::Game;
 use crate::lighting::{Decor, MAX_DECOR};
@@ -1330,7 +1330,7 @@ impl Item {
                         if cov > 0.0 {
                             let idx = (y - y0) as usize * v.w + x as usize;
                             // What glows never darkens what is behind it.
-                            let c = if look == Look::Glow { brighter(band[idx], color) } else { color };
+                            let c = if look == Look::Glow { crate::color::brighter(band[idx], color) } else { color };
                             band[idx] = lerp_rgb(band[idx], c, (cov * alpha as f64) as u32);
                         }
                     }
@@ -1482,7 +1482,7 @@ impl Game {
             Look::Smoke => p.life.min(1.0) * 0.7,
         };
         let c = p.color;
-        let color = shade4([own, (c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF], &lit);
+        let color = crate::color::shade4([own, (c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF], &lit);
         out.push(Item::Dot { cx, cy, r, depth, color, alpha: (alpha * 256.0) as u32, look: p.look });
     }
 

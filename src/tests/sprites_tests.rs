@@ -284,6 +284,82 @@ fn a_long_lived_particle_is_drawn_at_full_brightness() {
     assert!(sprite_pixels(&mut g) > 0);
 }
 
+/// The discs in this frame's draw list: height on screen, radius and colour.
+fn dots(g: &Game) -> Vec<(f64, f64, u32)> {
+    let dot = |i: &crate::sprites::Item| match *i {
+        crate::sprites::Item::Dot { cy, r, color, .. } => Some((cy, r, color)),
+        _ => None,
+    };
+    g.sprite_items().iter().filter_map(dot).collect()
+}
+
+#[test]
+fn blood_is_lit_by_the_room_and_sparks_shine_by_themselves() {
+    let color_in = |light: i32, spawn: fn(&mut Game)| {
+        let mut g = corridor();
+        g.update_lighting();
+        g.env.lightmap.fill([light; 3]);
+        spawn(&mut g);
+        dots(&g)[0].2
+    };
+    let blood: fn(&mut Game) = |g| g.spawn_blood(5.0, 8.0, 1);
+    let sparks: fn(&mut Game) = |g| g.spawn_sparks(5.0, 8.0);
+    let red = |c: u32| (c >> 16) & 0xFF;
+    assert!(red(color_in(256, blood)) > red(color_in(110, blood)) + 40, "blood should be darker in a dark room");
+    assert_eq!(color_in(256, sparks), color_in(110, sparks), "a spark needs no light");
+}
+
+#[test]
+fn particles_are_drawn_at_their_height() {
+    // They used to hang at eye height in a row, whatever threw them.
+    let mut g = corridor();
+    g.update_lighting();
+    g.spawn_particle(5.0, 8.0, 0.0, 0.0, 1.0, 0x00FF_FFFF);
+    let wall = SCREEN_H as f64 / 2.5; // a wall's height on screen, 2.5 away
+    let row = |g: &mut Game, z: f64| {
+        g.parts[0].z = z;
+        dots(g)[0].0
+    };
+    let mid = SCREEN_H as f64 / 2.0;
+    assert!((row(&mut g, 0.5) - mid).abs() < 1e-6, "eye height is the horizon");
+    assert!((row(&mut g, 0.0) - (mid + wall / 2.0)).abs() < 1e-6, "the floor is where the walls end");
+    assert!((row(&mut g, 1.0) - (mid - wall / 2.0)).abs() < 1e-6, "and the ceiling where they start");
+}
+
+#[test]
+fn a_spark_burns_down_to_nothing() {
+    let mut g = corridor();
+    g.update_lighting();
+    g.spawn_particle(4.0, 8.0, 0.0, 0.0, 1.0, 0x00FF_FFFF);
+    let mut radius = |life: f64| {
+        g.parts[0].life = life;
+        dots(&g)[0].1
+    };
+    assert_eq!(radius(1.0), radius(0.5), "it holds its size for most of its life");
+    assert!(radius(0.1) < radius(0.5) * 0.5, "then shrinks away");
+}
+
+#[test]
+fn a_spark_never_darkens_what_is_behind_it() {
+    // A fireball's trail can pass in front of the ball, whose core is
+    // brighter than any ember: painted over it, embers were dark blobs.
+    let mut g = corridor();
+    g.spawn_fireball(5.0, 8.0, 2.5, 8.0, 0.0, 3.0, 12);
+    g.render_frame();
+    let ball = g.pixels.clone();
+    g.spawn_particle(4.0, 8.0, 0.0, 0.0, 1.0, 0x00FF_A040);
+    g.render_frame();
+    let mut brighter = 0;
+    for (now, was) in g.pixels.iter().zip(&ball) {
+        for s in [16, 8, 0] {
+            let (now, was) = ((now >> s) & 0xFF, (was >> s) & 0xFF);
+            assert!(now >= was, "a channel went from {was} to {now}");
+            brighter += (now > was) as usize;
+        }
+    }
+    assert!(brighter > 0, "the ember should still show against the ball's rim");
+}
+
 #[test]
 fn sprites_are_drawn_far_to_near() {
     // Two enemies on the same bearing: the near one must win the overlap.
@@ -428,80 +504,4 @@ fn a_particle_in_your_face_stays_small() {
     g.spawn_particle(g.player.x + 0.15, 8.0, 0.0, 0.0, 1.0, 0x0000_FF00);
     let n = particle_columns(&mut g).len();
     assert!((1..=70).contains(&n), "{n} columns wide");
-}
-
-/// The discs in this frame's draw list: height on screen, radius and colour.
-fn dots(g: &Game) -> Vec<(f64, f64, u32)> {
-    let dot = |i: &crate::sprites::Item| match *i {
-        crate::sprites::Item::Dot { cy, r, color, .. } => Some((cy, r, color)),
-        _ => None,
-    };
-    g.sprite_items().iter().filter_map(dot).collect()
-}
-
-#[test]
-fn blood_is_lit_by_the_room_and_sparks_shine_by_themselves() {
-    let color_in = |light: i32, spawn: fn(&mut Game)| {
-        let mut g = corridor();
-        g.update_lighting();
-        g.env.lightmap.fill([light; 3]);
-        spawn(&mut g);
-        dots(&g)[0].2
-    };
-    let blood: fn(&mut Game) = |g| g.spawn_blood(5.0, 8.0, 1);
-    let sparks: fn(&mut Game) = |g| g.spawn_sparks(5.0, 8.0);
-    let red = |c: u32| (c >> 16) & 0xFF;
-    assert!(red(color_in(256, blood)) > red(color_in(110, blood)) + 40, "blood should be darker in a dark room");
-    assert_eq!(color_in(256, sparks), color_in(110, sparks), "a spark needs no light");
-}
-
-#[test]
-fn particles_are_drawn_at_their_height() {
-    // They used to hang at eye height in a row, whatever threw them.
-    let mut g = corridor();
-    g.update_lighting();
-    g.spawn_particle(5.0, 8.0, 0.0, 0.0, 1.0, 0x00FF_FFFF);
-    let wall = SCREEN_H as f64 / 2.5; // a wall's height on screen, 2.5 away
-    let row = |g: &mut Game, z: f64| {
-        g.parts[0].z = z;
-        dots(g)[0].0
-    };
-    let mid = SCREEN_H as f64 / 2.0;
-    assert!((row(&mut g, 0.5) - mid).abs() < 1e-6, "eye height is the horizon");
-    assert!((row(&mut g, 0.0) - (mid + wall / 2.0)).abs() < 1e-6, "the floor is where the walls end");
-    assert!((row(&mut g, 1.0) - (mid - wall / 2.0)).abs() < 1e-6, "and the ceiling where they start");
-}
-
-#[test]
-fn a_spark_burns_down_to_nothing() {
-    let mut g = corridor();
-    g.update_lighting();
-    g.spawn_particle(4.0, 8.0, 0.0, 0.0, 1.0, 0x00FF_FFFF);
-    let mut radius = |life: f64| {
-        g.parts[0].life = life;
-        dots(&g)[0].1
-    };
-    assert_eq!(radius(1.0), radius(0.5), "it holds its size for most of its life");
-    assert!(radius(0.1) < radius(0.5) * 0.5, "then shrinks away");
-}
-
-#[test]
-fn a_spark_never_darkens_what_is_behind_it() {
-    // A fireball's trail can pass in front of the ball, whose core is
-    // brighter than any ember: painted over it, embers were dark blobs.
-    let mut g = corridor();
-    g.spawn_fireball(5.0, 8.0, 2.5, 8.0, 0.0, 3.0, 12);
-    g.render_frame();
-    let ball = g.pixels.clone();
-    g.spawn_particle(4.0, 8.0, 0.0, 0.0, 1.0, 0x00FF_A040);
-    g.render_frame();
-    let mut brighter = 0;
-    for (now, was) in g.pixels.iter().zip(&ball) {
-        for s in [16, 8, 0] {
-            let (now, was) = ((now >> s) & 0xFF, (was >> s) & 0xFF);
-            assert!(now >= was, "a channel went from {was} to {now}");
-            brighter += (now > was) as usize;
-        }
-    }
-    assert!(brighter > 0, "the ember should still show against the ball's rim");
 }
