@@ -8,7 +8,7 @@
 //! once into a cached, mipmapped raster (see [`bank`]), and drawing is a
 //! bilinear lookup plus lighting from the level's lightmap.
 
-use crate::color::{blend4, lerp_rgb, make_color, Lit, FP_BITS, FP_ONE};
+use crate::color::{hblend, lerp_rgb, make_color, vblend, Lit, FP_BITS, FP_ONE};
 use crate::constants::*;
 use crate::game::Game;
 use crate::lighting::{Decor, MAX_DECOR};
@@ -1008,6 +1008,28 @@ pub(crate) const ENEMY_ANIM: [(f64, usize); EN_KIND_MAX] = [
 /// box-filtered mips so distant sprites stay stable instead of shimmering.
 pub struct Raster {
     pub(crate) levels: Vec<Vec<u32>>,
+    /// For each level, the rows each column is drawn on.
+    pub(crate) spans: Vec<Vec<Span>>,
+}
+
+/// First and last row of a raster column with anything drawn on it. Most of a
+/// sprite's box is empty, and this lets a blit go straight to the part that
+/// isn't. An end is unbounded where the drawing touches the raster's edge,
+/// since samples past the edge repeat its last row.
+pub(crate) type Span = (i32, i32);
+
+/// The span of a column with nothing drawn on it.
+pub(crate) const EMPTY_SPAN: Span = (i32::MAX, i32::MIN);
+
+/// The [`Span`] of every column of a raster level `n` texels a side.
+fn column_spans(texels: &[u32], n: usize) -> Vec<Span> {
+    let drawn = |x: usize| move |&y: &usize| texels[y * n + x] != 0;
+    (0..n)
+        .map(|x| match ((0..n).find(drawn(x)), (0..n).rev().find(drawn(x))) {
+            (Some(a), Some(b)) => (if a == 0 { i32::MIN } else { a as i32 }, if b == n - 1 { i32::MAX } else { b as i32 }),
+            _ => EMPTY_SPAN,
+        })
+        .collect()
 }
 
 /// Which cached frame shows at animation phase `anim`.
@@ -1104,7 +1126,8 @@ fn rasterize(job: Job) -> Raster {
         }
         levels.push(out);
     }
-    Raster { levels }
+    let spans = levels.iter().enumerate().map(|(l, t)| column_spans(t, SPR >> l)).collect();
+    Raster { levels, spans }
 }
 
 pub(crate) struct SpriteBank {
@@ -1183,7 +1206,7 @@ pub enum Item {
     /// with its top-left corner at `(x0, y0)`. The box is not snapped to
     /// whole pixels, so sprites glide rather than step; pixels it only
     /// partly covers are faded by that coverage.
-    Blit { tex: &'static [u32], size: usize, x0: f64, y0: f64, w: f64, h: f64, depth: f64, lit: Lit, flash: bool, alpha: u32 },
+    Blit { tex: &'static [u32], spans: &'static [Span], size: usize, x0: f64, y0: f64, w: f64, h: f64, depth: f64, lit: Lit, flash: bool, alpha: u32 },
     /// A fireball: a hot core inside an additive halo.
     Glow { cx: f64, cy: f64, core: f64, halo: f64, depth: f64 },
     /// A particle: a disc centred on `(cx, cy)`, blended by `alpha`/256 and,
@@ -1223,7 +1246,7 @@ impl Item {
                     }
                 }
             }
-            Item::Blit { tex, size, x0, y0: by0, w, h, depth, lit, flash, alpha } => {
+            Item::Blit { tex, spans, size, x0, y0: by0, w, h, depth, lit, flash, alpha } => {
                 let (xa, xb) = ((x0.floor() as i32).max(0), ((x0 + w).ceil() as i32).min(fw));
                 let (ya, yb) = ((by0.floor() as i32).max(y0), ((by0 + h).ceil() as i32).min(y1));
                 if xa >= xb || ya >= yb {
@@ -1233,10 +1256,13 @@ impl Item {
                 let cover = |p: i32, a: f64, b: f64| (((p as f64 + 1.0).min(b) - (p as f64).max(a)).clamp(0.0, 1.0) * 256.0) as u32;
                 let last = size as i64 - 1;
                 let (su, sv) = (size as f64 / w, size as f64 / h);
-                let dv = (sv * FP_ONE as f64) as i64;
+                let dv = ((sv * FP_ONE as f64) as i64).max(1);
                 let v_start = ((((ya as f64 + 0.5) - by0) * sv - 0.5) * FP_ONE as f64).floor() as i64;
                 // Only the first and last rows of the box can be partly covered.
                 let (top_cov, bot_cov) = (cover(ya, by0, by0 + h), cover(yb - 1, by0, by0 + h));
+                // First screen row (counted from `ya`) whose upper texel row
+                // is `tv` or later.
+                let row_at = |tv: i64| ((tv << FP_BITS) - v_start + dv - 1).div_euclid(dv).clamp(0, (yb - ya) as i64);
                 for x in xa..xb {
                     if depth >= v.depth[x as usize] {
                         continue;
@@ -1246,14 +1272,33 @@ impl Item {
                     let tu = u >> FP_BITS;
                     let wu = ((u >> (FP_BITS - 8)) & 0xFF) as u32;
                     let (tx0, tx1) = (tu.clamp(0, last) as usize, (tu + 1).clamp(0, last) as usize);
-                    let mut tv_fp = v_start;
-                    let mut idx = (ya - y0) as usize * v.w + x as usize;
-                    for y in ya..yb {
+                    // Rows blend texel rows `tv` and `tv + 1`: only those with
+                    // one of the two inside either column's span show anything.
+                    let (first, end) = (spans[tx0].0.min(spans[tx1].0), spans[tx0].1.max(spans[tx1].1));
+                    let (from, to) = (row_at(first as i64 - 1), row_at(end as i64 + 1));
+                    if from >= to {
+                        continue;
+                    }
+                    // Like the walls, filter each texel row across once and
+                    // reuse it down the column until V moves on.
+                    let row = |tv: i64| {
+                        let r = tv.clamp(0, last) as usize * size;
+                        hblend(tex[r + tx0], tex[r + tx1], wu)
+                    };
+                    let mut tv_fp = v_start + from * dv;
+                    let mut idx = (ya - y0 + from as i32) as usize * v.w + x as usize;
+                    let mut cur = tv_fp >> FP_BITS;
+                    let (mut r0, mut r1) = (row(cur), row(cur + 1));
+                    for y in ya + from as i32..ya + to as i32 {
                         let tv = tv_fp >> FP_BITS;
+                        if tv != cur {
+                            r0 = if tv == cur + 1 { r1 } else { row(tv) };
+                            r1 = row(tv + 1);
+                            cur = tv;
+                        }
                         let wv = ((tv_fp >> (FP_BITS - 8)) & 0xFF) as u32;
                         tv_fp += dv;
-                        let (r0, r1) = (tv.clamp(0, last) as usize * size, (tv + 1).clamp(0, last) as usize * size);
-                        let t = blend4(tex[r0 + tx0], tex[r0 + tx1], tex[r1 + tx0], tex[r1 + tx1], wu, wv);
+                        let t = vblend(r0, r1, wv);
                         if t[0] == 0 {
                             idx += v.w;
                             continue;
@@ -1368,7 +1413,7 @@ impl Game {
         while level + 1 < MIPS && (SPR >> (level + 1)) as f64 >= w.max(h) {
             level += 1;
         }
-        Some(Item::Blit { tex: &r.levels[level], size: SPR >> level, x0, y0, w, h, depth, lit, flash, alpha })
+        Some(Item::Blit { tex: &r.levels[level], spans: &r.spans[level], size: SPR >> level, x0, y0, w, h, depth, lit, flash, alpha })
     }
 
     /// Where a sprite standing at depth `base_h` (a full wall's height there)

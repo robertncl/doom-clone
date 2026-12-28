@@ -429,3 +429,104 @@ fn a_particle_in_your_face_stays_small() {
     let n = particle_columns(&mut g).len();
     assert!((1..=70).contains(&n), "{n} columns wide");
 }
+
+#[test]
+fn a_raster_span_holds_everything_drawn_in_its_column() {
+    // Blits skip whatever lies outside a column's span, so a texel left out
+    // of it would vanish from the screen; a span too long only costs time.
+    use crate::sprites::{bank, Raster, EMPTY_SPAN, SPR};
+    let (mut empty, mut bounded, mut open) = (0, 0, 0);
+    let mut check = |r: &Raster| {
+        assert_eq!(r.spans.len(), r.levels.len());
+        for (l, (texels, spans)) in r.levels.iter().zip(&r.spans).enumerate() {
+            let n = SPR >> l;
+            assert_eq!(spans.len(), n);
+            for (x, &(first, end)) in spans.iter().enumerate() {
+                let drawn: Vec<i32> = (0..n).filter(|y| texels[y * n + x] != 0).map(|y| y as i32).collect();
+                let (Some(&a), Some(&b)) = (drawn.first(), drawn.last()) else {
+                    assert_eq!((first, end), EMPTY_SPAN);
+                    empty += 1;
+                    continue;
+                };
+                // Drawing that runs off the raster carries on past its edge.
+                assert_eq!(first, if a == 0 { i32::MIN } else { a });
+                assert_eq!(end, if b == n as i32 - 1 { i32::MAX } else { b });
+                if a > 0 { bounded += 1 } else { open += 1 }
+            }
+        }
+    };
+    let b = bank();
+    b.enemies.iter().flatten().chain(&b.pickups).chain([&b.barrel]).chain(b.decor.iter().flatten()).for_each(&mut check);
+    assert!(empty > 0 && bounded > 0 && open > 0, "want every sort of column ({empty}, {bounded}, {open})");
+}
+
+/// Pixel `(x, y)` of a blit worked out on its own: a plain bilinear fetch laid
+/// over `dst` by its coverage, knowing nothing of spans or its neighbours.
+fn blit_pixel(item: &crate::sprites::Item, x: usize, y: usize, dst: u32) -> u32 {
+    let crate::sprites::Item::Blit { tex, size, x0, y0, w, h, lit, flash, alpha, .. } = *item else {
+        panic!("not a blit");
+    };
+    let cover = |p: usize, a: f64, len: f64| ((p as f64 + 1.0).min(a + len) - (p as f64).max(a)).clamp(0.0, 1.0);
+    let alpha = alpha as f64 / 256.0 * cover(x, x0, w) * cover(y, y0, h);
+    let at = |p: usize, a: f64, len: f64| (p as f64 + 0.5 - a) * size as f64 / len - 0.5;
+    let (u, v) = (at(x, x0, w), at(y, y0, h));
+    let texel = |dx: f64, dy: f64, sh: u32| {
+        let i = |c: f64| (c as i64).clamp(0, size as i64 - 1) as usize;
+        ((tex[i(v.floor() + dy) * size + i(u.floor() + dx)] >> sh) & 0xFF) as f64
+    };
+    let fetch = |sh: u32| {
+        let (wu, wv) = (u - u.floor(), v - v.floor());
+        let across = |dy: f64| texel(0.0, dy, sh) * (1.0 - wu) + texel(1.0, dy, sh) * wu;
+        across(0.0) * (1.0 - wv) + across(1.0) * wv
+    };
+    let a = fetch(24) * alpha;
+    let mut out = 0;
+    for (c, sh) in [16, 8, 0].into_iter().enumerate() {
+        let src = match (flash, c) {
+            (true, 0) => a,
+            (true, _) => a * 240.0 / 255.0,
+            (false, _) => fetch(sh) * lit.k[c] as f64 / 256.0 * alpha + a * lit.add[c] as f64 / 256.0,
+        };
+        out |= ((src + ((dst >> sh) & 0xFF) as f64 * (1.0 - a / 255.0)).min(255.0) as u32) << sh;
+    }
+    out
+}
+
+#[test]
+fn a_blit_draws_what_blending_every_pixel_of_its_box_would() {
+    // From filling the screen (many rows to a texel) to a few pixels tall,
+    // with and without the hit flash, and see-through in the wraith's case.
+    use crate::render::{STAGE_ALL, STAGE_FLATS, STAGE_WALLS};
+    use crate::sprites::Item;
+    let mut drawn = 0;
+    for (i, dist) in [0.45, 0.8, 1.3, 2.7, 6.1, 11.3].into_iter().enumerate() {
+        for kind in [EN_GRUNT, EN_IMP, EN_WRAITH, EN_BARON] {
+            let mut g = corridor();
+            g.set_scale(2);
+            g.threads = 2;
+            g.update_lighting();
+            g.env.decor.clear(); // the enemy alone
+            g.render_view(STAGE_WALLS | STAGE_FLATS);
+            let behind = g.pixels.clone();
+            put_enemy(&mut g, 0, 2.5 + dist, 8.0 + 0.137 * dist, kind);
+            g.enemies[0].hit_flash = (i % 2) as f64;
+            let items = g.sprite_items();
+            let [Item::Shadow { feet, ry, .. }, blit @ Item::Blit { x0, y0, w, .. }] = &items[..] else {
+                panic!("an enemy is a shadow and a blit");
+            };
+            g.render_view(STAGE_ALL);
+            // Every pixel of the box, down to where the shadow starts.
+            let rows = y0.max(0.0) as usize..(feet - ry).min((g.fb_h - 200) as f64) as usize;
+            for y in rows {
+                for x in x0.max(0.0) as usize..((x0 + w).ceil() as usize).min(g.fb_w) {
+                    let p = y * g.fb_w + x;
+                    let (got, want) = (g.pixels[p], blit_pixel(blit, x, y, behind[p]));
+                    let off = [16, 8, 0].map(|sh| ((got >> sh) & 0xFF).abs_diff((want >> sh) & 0xFF));
+                    assert!(off.iter().all(|&d| d <= 4), "kind {kind} at {dist}, pixel ({x}, {y}): {got:06x}, want {want:06x}");
+                    drawn += (got != behind[p]) as usize;
+                }
+            }
+        }
+    }
+    assert!(drawn > 100_000, "only {drawn} pixels drawn");
+}
