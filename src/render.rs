@@ -722,7 +722,7 @@ impl Game {
                     None => break,
                 }
             };
-            self.pool.as_ref().expect("pool started above").run(&work);
+            self.pool.as_mut().expect("pool started above").run(&work);
         }
     }
 
