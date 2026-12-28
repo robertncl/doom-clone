@@ -7,6 +7,13 @@ use crate::constants::*;
 use crate::render::{STAGE_ALL, STAGE_FLATS, STAGE_SPRITES, STAGE_WALLS};
 use crate::textures::{MipTex, Textures};
 
+/// A colour the renderer never produces, to see which pixels it painted.
+const MARK: u32 = 0x00FE_01FE;
+
+fn marked(px: &[u32]) -> usize {
+    px.iter().filter(|&&p| p == MARK).count()
+}
+
 /// A busy scene on a real level: walls, floor, sky, sprites and a fireball.
 fn scene(scale: usize, threads: usize) -> Game {
     let mut g = new_game();
@@ -61,20 +68,35 @@ fn threads_do_not_change_a_single_pixel() {
 fn every_pixel_of_the_view_is_painted_at_every_scale() {
     // Paint the buffer a colour the renderer never produces, then check
     // nothing of it survives: no gaps between bands, rows or columns.
-    const MARK: u32 = 0x00FE_01FE;
     for scale in 1..=3 {
         let mut g = scene(scale, 4);
         g.pixels.fill(MARK);
         g.update_lighting();
         g.render_view(STAGE_ALL);
-        let left = g.pixels.iter().filter(|&&p| p == MARK).count();
+        let left = marked(&g.pixels[..g.view_len()]);
         assert_eq!(left, 0, "{left} pixels unpainted at {scale}x");
     }
 }
 
 #[test]
+fn the_view_stops_exactly_where_the_hud_bar_starts() {
+    // The view leaves the rows under the bar alone, and the bar covers every
+    // one of them: skip a row too many and the last frame would show through.
+    for scale in 1..=3 {
+        let mut g = scene(scale, 2);
+        let view = g.view_len();
+        assert_eq!(g.pixels.len() - view, HUD_H * scale * g.fb_w);
+        g.pixels.fill(MARK);
+        g.update_lighting();
+        g.render_view(STAGE_ALL);
+        assert_eq!(marked(&g.pixels[view..]), g.pixels.len() - view, "the view drew under the HUD at {scale}x");
+        g.draw_hud();
+        assert_eq!(marked(&g.pixels), 0, "the HUD left a gap at {scale}x");
+    }
+}
+
+#[test]
 fn a_ray_that_leaves_the_map_still_leaves_no_gap() {
-    const MARK: u32 = 0x00FE_01FE;
     let mut g = open_room();
     for row in g.cur_map.iter_mut() {
         row.fill(b'.');
@@ -84,28 +106,27 @@ fn a_ray_that_leaves_the_map_still_leaves_no_gap() {
     g.pixels.fill(MARK);
     g.update_lighting();
     g.render_view(STAGE_ALL);
-    assert_eq!(g.pixels.iter().filter(|&&p| p == MARK).count(), 0);
+    assert_eq!(marked(&g.pixels[..g.view_len()]), 0);
 }
 
 #[test]
-fn the_stages_tile_the_frame_overlapping_only_at_wall_ends() {
-    const MARK: u32 = 0x00FE_01FE;
+fn the_stages_tile_the_view_overlapping_only_at_wall_ends() {
     let painted = |stages: u8| {
         let mut g = scene(1, 1);
         g.reset_transients();
         g.pixels.fill(MARK);
         g.update_lighting();
         g.render_view(stages);
-        g.pixels.iter().map(|&p| p != MARK).collect::<Vec<bool>>()
+        g.pixels[..g.view_len()].iter().map(|&p| p != MARK).collect::<Vec<bool>>()
     };
     let (walls, flats) = (painted(STAGE_WALLS), painted(STAGE_FLATS));
     assert!(walls.iter().any(|&p| p) && flats.iter().any(|&p| p));
-    assert!(walls.iter().zip(&flats).all(|(&w, &f)| w || f), "walls and flats must cover the frame");
+    assert!(walls.iter().zip(&flats).all(|(&w, &f)| w || f), "walls and flats must cover the view");
     // They overlap only on the rows a wall's ends cut through, where the
     // wall's share is blended over the floor or ceiling: two per column.
     let w = SCREEN_W;
     for x in 0..w {
-        let both = (0..SCREEN_H).filter(|&y| walls[y * w + x] && flats[y * w + x]).count();
+        let both = (0..SCREEN_H - HUD_H).filter(|&y| walls[y * w + x] && flats[y * w + x]).count();
         assert!(both <= 2, "column {x}: {both} rows painted by both");
     }
     let shared = walls.iter().zip(&flats).filter(|(&w, &f)| w && f).count();
@@ -185,7 +206,7 @@ fn the_intro_and_game_over_screens_render_at_2x() {
     g.score_saved = true;
     g.render_frame();
     // The HUD bar's top rule survives the red tint over the play area.
-    let bar_row = (SCREEN_H - 56) * 2;
+    let bar_row = (SCREEN_H - HUD_H) * 2;
     assert_eq!(g.pixels[bar_row * g.fb_w + 5], 0x00A0_8060);
 }
 

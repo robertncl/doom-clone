@@ -2,6 +2,9 @@
 
 pub const SCREEN_W: usize = 640;
 pub const SCREEN_H: usize = 400;
+/// Height of the status bar along the bottom of the screen. It is opaque, so
+/// the 3D view stops where it starts.
+pub const HUD_H: usize = 56;
 pub const WIN_SCALE: usize = 2;
 pub const MAP_W: usize = 16;
 pub const MAP_H: usize = 16;
@@ -13,7 +16,7 @@ pub const TEX_MIPS: usize = 5;
 /// Largest framebuffer scale: the 3D view renders at up to 4x the logical
 /// 640x400 (2560x1600).
 pub const MAX_SCALE: usize = 4;
-/// Most render threads `--threads` starts; more than the 25 bands a frame is
+/// Most render threads `--threads` starts; more than the 22 bands the view is
 /// cut into have nothing to do.
 pub const MAX_THREADS: usize = 32;
 

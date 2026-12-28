@@ -243,11 +243,12 @@ holding up the game. Headless runs skip audio entirely.
 - All shared game state lives in one `Game` struct rather than scattered
   globals.
 - Rendering: one DDA ray per framebuffer column resolves that column's wall
-  (extent, texture, mip level, light). The frame is then cut into bands of
-  rows, and each band draws its walls, its floor and ceiling or sky (skipping
-  pixels a wall covers), and its part of each sprite. Bands share nothing
-  mutable, so they render on separate threads (a persistent
-  pool in `pool.rs`, no extra crates), and any thread count gives identical pixels.
+  (extent, texture, mip level, light). The rows above the HUD bar, which is
+  opaque, are then cut into bands, and each band draws its walls, its floor
+  and ceiling or sky (skipping pixels a wall covers), and its part of each
+  sprite. Bands share nothing mutable, so they render on separate threads (a
+  persistent pool in `pool.rs`, no extra crates), and any thread count gives
+  identical pixels.
 - The framebuffer is `scale` × 640×400. The 3D view renders at full
   resolution; the HUD is drawn in logical pixels and scaled, so it stays
   crisp pixel art.

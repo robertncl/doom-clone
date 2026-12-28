@@ -8,7 +8,8 @@
 //! wall columns, then floor/ceiling/sky rows (only the pixels walls left
 //! uncovered), then the sprites clipped to the band. Bands share nothing
 //! mutable, so they run on as many threads as the game is given, and every
-//! pixel comes out the same whatever the thread count.
+//! pixel comes out the same whatever the thread count. The bands stop at the
+//! HUD bar: it is opaque, so anything drawn under it would never be seen.
 //!
 //! The framebuffer is `scale` times the logical 640x400 in each direction.
 //! The 3D view renders at full framebuffer resolution; the HUD is drawn in
@@ -630,8 +631,14 @@ impl Game {
         };
     }
 
-    /// Render the 3D view (the stages named in `stages`) into the framebuffer,
-    /// on `self.threads` threads. Lighting must be current (`update_lighting`).
+    /// Framebuffer pixels in the rows above the HUD bar.
+    pub fn view_len(&self) -> usize {
+        self.fb_w * (self.fb_h - HUD_H * self.scale)
+    }
+
+    /// Render the 3D view (the stages named in `stages`) into the framebuffer
+    /// rows above the HUD bar, on `self.threads` threads. Lighting must be
+    /// current (`update_lighting`).
     pub fn render_view(&mut self, stages: u8) {
         // Ray basis is constant across the frame — compute the trig once.
         let dir_x = self.player.angle.cos();
@@ -646,6 +653,7 @@ impl Game {
         let items = if stages & STAGE_SPRITES != 0 { self.sprite_items() } else { Vec::new() };
 
         let (w, h) = (self.fb_w, self.fb_h);
+        let visible = self.view_len();
         let env = &self.env;
         let tex = self.tex;
         let per_level = |flats: &[u8; OUTSIDE + 1]| -> Vec<[&'static [u32]; OUTSIDE + 1]> {
@@ -698,7 +706,7 @@ impl Game {
         };
 
         let rows = BAND_ROWS * self.scale;
-        let bands = self.pixels.chunks_mut(rows * w).enumerate();
+        let bands = self.pixels[..visible].chunks_mut(rows * w).enumerate();
         if self.threads <= 1 {
             self.pool = None;
             for (i, band) in bands {

@@ -424,10 +424,10 @@ impl Game {
     }
 
     pub fn draw_hud(&mut self) {
-        let bar_y = SCREEN_H as i32 - 56;
-        // gradient background bar
+        let bar_y = (SCREEN_H - HUD_H) as i32;
+        // gradient background bar, opaque: `render_view` leaves these rows out
         for y in bar_y..SCREEN_H as i32 {
-            let t = (y - bar_y) * 255 / 56;
+            let t = (y - bar_y) * 255 / HUD_H as i32;
             let c = make_color(32 + t / 8, 28 + t / 8, 24 + t / 10);
             self.fill_rect(0, y, SCREEN_W as i32, 1, c);
         }
@@ -506,7 +506,7 @@ impl Game {
         let title_c = if is_victory { 0x40E0FF } else { 0xFF4040 };
 
         // Dim the play area, tint by outcome
-        let limit = self.fb_w * (self.fb_h - 56 * self.scale);
+        let limit = self.view_len();
         for px in self.pixels[..limit].iter_mut() {
             let c = *px;
             let mut r = ((c >> 16) & 0xFF) as i32;
