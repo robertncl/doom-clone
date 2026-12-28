@@ -98,6 +98,11 @@ fn every_level_mixes_in_floor_patches() {
     }
 }
 
+/// Whether the ceiling of cell `(cx, cy)` is a lit panel.
+fn under_a_lamp(env: &Environment, cx: usize, cy: usize) -> bool {
+    env.ceil_flat[cy * MAP_W + cx] == FLAT_CEIL_LIGHT as u8
+}
+
 #[test]
 fn light_fixtures_sit_on_visible_faces_and_are_spaced_apart() {
     for n in 0..LEVEL_COUNT {
@@ -116,7 +121,10 @@ fn light_fixtures_sit_on_visible_faces_and_are_spaced_apart() {
             }
         }
         assert!(fixtures > 0, "level {} has no wall lights", n + 1);
-        let fixed: Vec<&Light> = env.lights.iter().filter(|l| l.layer != LAYER_LAVA).collect();
+        // Lava and ceiling lamps light whichever cells they are in; it's the
+        // fixtures and props that get placed, and kept apart.
+        let lamp = |l: &Light| under_a_lamp(&env, l.x as usize, l.y as usize) && (l.x.fract(), l.y.fract()) == (0.5, 0.5);
+        let fixed: Vec<&Light> = env.lights.iter().filter(|l| l.layer != LAYER_LAVA && !lamp(l)).collect();
         for (i, a) in fixed.iter().enumerate() {
             for b in &fixed[i + 1..] {
                 assert!((a.x - b.x).hypot(a.y - b.y) >= 2.4, "level {} has lights on top of each other", n + 1);
@@ -157,6 +165,32 @@ fn lit_decorations_bring_their_own_light() {
         }
     }
     assert!(total > 0, "no torches, lamps or braziers anywhere");
+}
+
+#[test]
+fn a_ceiling_lamp_lights_the_floor_under_it() {
+    // The panels are painted bright, so the room below must not stay dark.
+    let mut lamps = 0;
+    for (n, theme) in THEMES.iter().enumerate() {
+        let mut g = new_game();
+        g.load_level(n);
+        g.update_lighting();
+        for cy in 0..MAP_H {
+            for cx in 0..MAP_W {
+                if is_wall(&g.cur_map, cx as i32, cy as i32) || !under_a_lamp(&g.env, cx, cy) {
+                    continue;
+                }
+                lamps += 1;
+                // Even with the ambient at its darkest, right in a corner.
+                let lit = g.env.light_at(cx as f64 + 0.5, cy as f64 + 0.5);
+                for (l, a) in lit.iter().zip(theme.ambient) {
+                    let ambient = (a * LIGHT_ONE as f64) as i32;
+                    assert!(*l > ambient * 5 / 4, "level {}: {l} under the lamp at ({cx}, {cy}), ambient {ambient}", n + 1);
+                }
+            }
+        }
+    }
+    assert!(lamps > 10, "only {lamps} ceiling lamps in the whole game");
 }
 
 #[test]

@@ -102,13 +102,13 @@ map, so the bot's results don't change.
 | Level | Theme | Sky / ceiling | Light |
 | --- | --- | --- | --- |
 | 1 | Outpost | dusk sky over hills | torches, warm haze |
-| 2 | Base | strip-lit panels | caged lamps, cold blue |
+| 2 | Base | strip-lit panels | ceiling strips and caged lamps, cold blue |
 | 3 | Catacombs | stone vault | torches only, very dark |
 | 4 | Hell court | blood-red sky | braziers, glowing cracks |
 | 5 | Night ruins | stars and moon | torches against blue night |
-| 6 | Bastion | pipes and girders | lamps, hazard markings |
+| 6 | Bastion | pipes and girders | ceiling strips and lamps, hazard markings |
 | 7 | Gauntlet | ember-smoke sky | lava glow, braziers |
-| 8 | Foundry | pipes and girders | coolant screens, lava glow |
+| 8 | Foundry | pipes and girders | coolant screens, ceiling strips, lava glow |
 | 9 | Inferno | blood-red sky | lava and fire |
 
 Which cells get a floor patch, which wall faces get a fixture, and where props
