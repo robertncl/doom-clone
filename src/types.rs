@@ -27,6 +27,9 @@ pub struct Enemy {
     pub alive: bool,
     pub hp: i32,
     pub hit_flash: f64,
+    /// Seconds left of falling over, counted down from `DEATH_TIME` when it
+    /// dies. Only the picture uses it: a falling enemy is already dead.
+    pub dying: f64,
     pub atk_cool: f64,
     pub anim: f64,
 }
