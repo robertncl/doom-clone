@@ -341,6 +341,21 @@ fn a_score_path_that_is_not_a_regular_file_is_ignored() {
 }
 
 #[test]
+fn a_game_that_does_not_save_ranks_scores_but_leaves_the_file_alone() {
+    let mut g = new_game();
+    g.score_file = super::scratch_path("demo-scores.dat").to_string_lossy().into_owned();
+    std::fs::write(&g.score_file, "900\n700\n500\n300\n100\n").unwrap();
+    g.load_high_scores();
+    g.save_scores = false;
+    assert_eq!(g.submit_score(800), 2, "still ranked for the game-over screen");
+    assert_eq!(std::fs::read_to_string(&g.score_file).unwrap(), "900\n700\n500\n300\n100\n");
+    g.save_scores = true;
+    g.submit_score(1000);
+    assert!(std::fs::read_to_string(&g.score_file).unwrap().starts_with("1000\n"));
+    let _ = std::fs::remove_file(&g.score_file);
+}
+
+#[test]
 fn an_out_of_order_score_file_is_put_right_on_load() {
     let mut g = super::new_game();
     g.score_file = super::scratch_path("jumbled-scores.dat").to_string_lossy().into_owned();

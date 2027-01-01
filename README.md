@@ -164,7 +164,7 @@ Notes:
 | --- | --- |
 | `--headless` | Run the simulation with no window (uses a fixed 60 Hz timestep). |
 | `--frames N` | Stop after `N` frames (handy with `--headless`/`--bot`). |
-| `--bot` | Let the built-in AI play. Works windowed (watch it) or headless. |
+| `--bot` | Let the built-in AI play. Works windowed (watch it) or headless. Its scores are not saved. |
 | `--selftest` | Validate every level (geometry, spawns, reachability, capacity) and exit 0/1. |
 | `--shot PATH` | Render one frame to a binary PPM and exit (renderer checks). |
 | `--shot-level N` | Which level `--shot` renders (0-based). |

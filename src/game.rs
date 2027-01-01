@@ -80,6 +80,10 @@ pub struct Game {
     /// constant so a test can point it at a scratch file instead of stomping
     /// the one in the working directory.
     pub score_file: String,
+    /// Whether a finished run is written to `score_file`. Off when the bot
+    /// plays: it restarts for ever, and its scores would soon push every one
+    /// of the player's out of the table.
+    pub save_scores: bool,
     rng: u32,
 }
 
@@ -129,6 +133,7 @@ impl Game {
             audio: Audio::new(),
             bot: Bot::default(),
             score_file: HIGHSCORE_FILE.to_string(),
+            save_scores: true,
             // The RNG only drives cosmetic randomness (blood directions, imp
             // fire cadence), but those feed back into the bot's marginal
             // fights; this default is the one the demo bot clears all nine
@@ -306,7 +311,8 @@ impl Game {
         }
     }
 
-    /// Inserts score; returns 1-based rank if it made the list, else 0.
+    /// Inserts score; returns 1-based rank if it made the list, else 0. The
+    /// table goes to disk only if `save_scores` is on.
     pub fn submit_score(&mut self, s: i32) -> i32 {
         for i in 0..MAX_HIGHSCORES {
             if s > self.high_scores[i] {
@@ -314,7 +320,9 @@ impl Game {
                     self.high_scores[j] = self.high_scores[j - 1];
                 }
                 self.high_scores[i] = s;
-                self.save_high_scores();
+                if self.save_scores {
+                    self.save_high_scores();
+                }
                 return (i + 1) as i32;
             }
         }

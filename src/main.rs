@@ -239,24 +239,7 @@ fn run(args: &Args) -> i32 {
         return 0;
     }
 
-    let mut g = Game::new();
-    // The window renders at 2x (1280x800) on every core by default; headless
-    // runs stay at 1x on one thread, which keeps them cheap and comparable.
-    g.set_scale(args.scale.unwrap_or(if args.headless { 1 } else { 2 }));
-    g.threads = args.threads.unwrap_or(if args.headless { 1 } else { default_threads() });
-    g.load_high_scores();
-    // Audio only makes sense for the interactive window; headless/bot test runs
-    // skip it (no point spawning a PCM player, and it keeps them deterministic).
-    if !args.headless {
-        g.audio.init();
-    }
-    g.reset_game();
-    if let Some(s) = args.skill {
-        g.set_skill(s);
-    }
-    // An explicit --lang wins; otherwise follow DOOM_LANG or the locale.
-    g.lang = args.lang.or_else(i18n::lang_from_env).unwrap_or(i18n::LANG_EN);
-
+    let mut g = play_game(args);
     let frames = if args.headless {
         run_headless(&mut g, args.bot, args.max_frames)
     } else {
@@ -274,6 +257,30 @@ fn run(args: &Args) -> i32 {
     }
     g.audio.shutdown();
     0
+}
+
+/// Build the game a normal run, windowed or headless, starts from.
+fn play_game(args: &Args) -> Game {
+    let mut g = Game::new();
+    // The window renders at 2x (1280x800) on every core by default; headless
+    // runs stay at 1x on one thread, which keeps them cheap and comparable.
+    g.set_scale(args.scale.unwrap_or(if args.headless { 1 } else { 2 }));
+    g.threads = args.threads.unwrap_or(if args.headless { 1 } else { default_threads() });
+    g.load_high_scores();
+    // The demo ranks its runs against the table but leaves the file alone.
+    g.save_scores = !args.bot;
+    // Audio only makes sense for the interactive window; headless/bot test runs
+    // skip it (no point spawning a PCM player, and it keeps them deterministic).
+    if !args.headless {
+        g.audio.init();
+    }
+    g.reset_game();
+    if let Some(s) = args.skill {
+        g.set_skill(s);
+    }
+    // An explicit --lang wins; otherwise follow DOOM_LANG or the locale.
+    g.lang = args.lang.or_else(i18n::lang_from_env).unwrap_or(i18n::LANG_EN);
+    g
 }
 
 fn main() {
