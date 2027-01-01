@@ -1331,31 +1331,20 @@ impl Item {
                 }
             }
             Item::Glow { cx, cy, core, halo, depth } => {
-                let xa = ((cx - halo) as i32).max(0);
-                let xb = ((cx + halo) as i32 + 1).min(fw);
-                let ya = ((cy - halo) as i32).max(y0);
-                let yb = ((cy + halo) as i32 + 1).min(y1);
-                for x in xa..xb {
-                    if depth >= v.depth[x as usize] {
-                        continue;
-                    }
-                    for y in ya..yb {
-                        let (dx, dy) = (x as f64 + 0.5 - cx, y as f64 + 0.5 - cy);
-                        let d = (dx * dx + dy * dy).sqrt();
-                        let idx = (y - y0) as usize * v.w + x as usize;
-                        if d < core {
-                            // Hot core, white-yellow in the middle.
-                            let t = (d / core).powi(2);
-                            band[idx] = make_color((255.0 * (1.0 - t * 0.3)) as i32, (220.0 * (1.0 - t * 0.75)) as i32, (120.0 * (1.0 - t)) as i32);
-                        } else if d < halo {
-                            // Additive glow around it.
-                            let g = (1.0 - (d - core) / (halo - core)).powi(2);
-                            let c = band[idx];
-                            let add = |s: u32, a: f64| ((((c >> s) & 0xFF) as f64 + a * g) as u32).min(255) << s;
-                            band[idx] = add(16, 170.0) | add(8, 70.0) | add(0, 14.0);
-                        }
-                    }
-                }
+                let (core_sq, rim) = ((core * core) as f32, (halo - core) as f32);
+                let core = core as f32;
+                disc_rows(v, band, y0, y1, (cx, cy, halo), depth, |px, d_sq| {
+                    // Hot core, white-yellow in the middle.
+                    let t = d_sq / core_sq;
+                    let hot = [255.0 * (1.0 - t * 0.3), 220.0 * (1.0 - t * 0.75), 120.0 * (1.0 - t)];
+                    // Additive glow around it.
+                    let g = (1.0 - (d_sq.sqrt() - core) / rim).max(0.0);
+                    let g = g * g;
+                    let add = |s: u32, a: f32| ((px >> s) & 0xFF) as f32 + a * g;
+                    let lit = [add(16, 170.0), add(8, 70.0), add(0, 14.0)];
+                    let c: [u32; 3] = std::array::from_fn(|i| (if d_sq < core_sq { hot[i] } else { lit[i] }).min(255.0) as u32);
+                    (c[0] << 16) | (c[1] << 8) | c[2]
+                });
             }
             Item::Dot { cx, cy, r, depth, color, alpha, look } => {
                 // How fast the disc fills in from its rim: at 1 it thins out
@@ -1366,25 +1355,61 @@ impl Item {
                     Look::Solid => (r / 2.0).max(1.0),
                     Look::Smoke => 1.0,
                 };
-                let ya = ((cy - r).floor() as i32).max(y0);
-                let yb = ((cy + r).ceil() as i32).min(y1);
-                let xa = ((cx - r).floor() as i32).max(0);
-                let xb = ((cx + r).ceil() as i32).min(fw);
-                for y in ya..yb {
-                    for x in xa..xb {
-                        if depth >= v.depth[x as usize] {
-                            continue;
-                        }
-                        let (dx, dy) = (x as f64 + 0.5 - cx, y as f64 + 0.5 - cy);
-                        let cov = ((1.0 - (dx * dx + dy * dy) / (r * r)) * fill).min(1.0);
-                        if cov > 0.0 {
-                            let idx = (y - y0) as usize * v.w + x as usize;
-                            // What glows never darkens what is behind it.
-                            let c = if look == Look::Glow { crate::color::brighter(band[idx], color) } else { color };
-                            band[idx] = lerp_rgb(band[idx], c, (cov * alpha as f64) as u32);
-                        }
-                    }
+                let (r_sq, fill, alpha) = ((r * r) as f32, fill as f32, alpha as f32);
+                let weight = |d_sq: f32| (((1.0 - d_sq / r_sq) * fill).clamp(0.0, 1.0) * alpha) as u32;
+                let disc = (cx, cy, r);
+                if look == Look::Glow {
+                    // What glows never darkens what is behind it.
+                    disc_rows(v, band, y0, y1, disc, depth, |px, d_sq| lerp_rgb(px, crate::color::brighter(px, color), weight(d_sq)));
+                } else {
+                    disc_rows(v, band, y0, y1, disc, depth, |px, d_sq| lerp_rgb(px, color, weight(d_sq)));
                 }
+            }
+        }
+    }
+}
+
+/// Repaint the pixels of a disc `(centre x, centre y, radius)` that fall in
+/// rows `y0..y1` and aren't behind a wall nearer than `depth`. `paint` gets a
+/// pixel's colour and its squared distance from the centre, and returns its
+/// new colour.
+///
+/// Up close a fireball or a puff of smoke covers most of the screen, so this
+/// does nothing per pixel but `paint`: which columns a wall hides is worked
+/// out once, and each row goes straight to the part inside the circle. What is
+/// left is a plain loop over a slice, which the compiler vectorizes.
+#[inline(always)]
+fn disc_rows(v: &View, band: &mut [u32], y0: i32, y1: i32, (cx, cy, r): (f64, f64, f64), depth: f64, paint: impl Fn(u32, f32) -> u32) {
+    let (ya, yb) = (((cy - r).floor() as i32).max(y0), ((cy + r).ceil() as i32).min(y1));
+    let (xa, xb) = (((cx - r).floor() as i32).max(0), ((cx + r).ceil() as i32).min(v.w as i32));
+    if ya >= yb || xa >= xb {
+        return;
+    }
+    // Runs of columns the disc is in front of.
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for x in xa as usize..xb as usize {
+        if depth < v.depth[x] {
+            match runs.last_mut() {
+                Some(run) if run.1 == x => run.1 = x + 1,
+                _ => runs.push((x, x + 1)),
+            }
+        }
+    }
+    for y in ya..yb {
+        let dy = y as f64 + 0.5 - cy;
+        let half = (r * r - dy * dy).max(0.0).sqrt();
+        let (from, to) = ((cx - half).floor().max(0.0) as usize, (cx + half).ceil().max(0.0) as usize);
+        let dy_sq = (dy * dy) as f32;
+        let row = (y - y0) as usize * v.w;
+        for &(a, b) in &runs {
+            let (a, b) = (a.max(from), b.min(to));
+            if a >= b {
+                continue;
+            }
+            let first = (a as f64 + 0.5 - cx) as f32;
+            for (px, i) in band[row + a..row + b].iter_mut().zip(0i32..) {
+                let dx = first + i as f32;
+                *px = paint(*px, dx * dx + dy_sq);
             }
         }
     }
