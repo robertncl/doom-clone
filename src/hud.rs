@@ -262,18 +262,21 @@ impl Game {
         let (cx, cy, r) = ((fx as f64 + 0.5) * s, (fy as f64 + 0.5) * s, RADIUS * s);
         let power = (self.muzzle_flash as f64 / 5.0).min(1.0);
         let span = |c: f64, max: usize| ((c - r).max(0.0) as usize).min(max)..((c + r).ceil().max(0.0) as usize).min(max);
+        let cols = span(cx, self.fb_w);
+        let first = (cols.start as f64 + 0.5 - cx) as f32;
+        let (r, power) = (r as f32, power as f32);
         for y in span(cy, self.fb_h) {
-            for x in span(cx, self.fb_w) {
-                let d = (x as f64 + 0.5 - cx).hypot(y as f64 + 0.5 - cy) / r;
-                if d >= 1.0 {
-                    continue;
-                }
+            let dy = (y as f64 + 0.5 - cy) as f32;
+            // A plain loop over a slice, without a branch: it vectorizes.
+            for (px, i) in self.pixels[y * self.fb_w..][cols.clone()].iter_mut().zip(0i32..) {
+                let dx = first + i as f32;
+                let d = (dx * dx + dy * dy).sqrt() / r;
                 // A soft orange halo with a near-white core inside it.
-                let halo = (1.0 - d) * (1.0 - d) * power;
+                let rim = (1.0 - d).max(0.0);
+                let halo = rim * rim * power;
                 let core = (1.0 - d * 2.2).max(0.0) * power;
-                let px = &mut self.pixels[y * self.fb_w + x];
                 let c = *px;
-                let add = |sh: u32, v: f64| (((c >> sh) & 0xFF) + v as u32).min(255) << sh;
+                let add = |sh: u32, v: f32| (((c >> sh) & 0xFF) + v as u32).min(255) << sh;
                 *px = add(16, 300.0 * halo + 260.0 * core) | add(8, 170.0 * halo + 260.0 * core) | add(0, 40.0 * halo + 200.0 * core);
             }
         }
