@@ -1238,12 +1238,10 @@ fn sky_row(id: usize, r: usize, lines: &[[f64; 2]], row: &mut [u32]) {
     }
 }
 
-/// Paint sky `id`, its rows shared out over the machine's cores: this runs
-/// when a level first shows the sky, between two frames.
-fn build_sky(id: usize) -> Box<SkyTex> {
+/// Paint sky `id`, its rows shared out over `threads` threads.
+pub(crate) fn build_sky(id: usize, threads: usize) -> Box<SkyTex> {
     let lines: Vec<[f64; 2]> = (0..SKY_W).map(|u| skylines(id, u)).collect();
     let mut out = vec![0u32; SKY_W * SKY_H];
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 16);
     let share = SKY_H.div_ceil(threads);
     std::thread::scope(|s| {
         for (i, rows) in out.chunks_mut(share * SKY_W).enumerate() {
@@ -1261,10 +1259,27 @@ fn build_sky(id: usize) -> Box<SkyTex> {
 static TEXTURES: OnceLock<Textures> = OnceLock::new();
 static SKIES: [OnceLock<Box<SkyTex>>; SKY_COUNT] = [const { OnceLock::new() }; SKY_COUNT];
 
-/// Sky panorama `id`, built the first time any level asks for it.
+/// Sky panorama `id`, built the first time any level asks for it. A frame is
+/// waiting for it then, so that takes all the machine's cores; [`prepare_sky`]
+/// avoids the wait.
 pub fn sky(id: usize) -> &'static SkyTex {
     let id = id.min(SKY_COUNT - 1);
-    SKIES[id].get_or_init(|| build_sky(id))
+    SKIES[id].get_or_init(|| build_sky(id, std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 16)))
+}
+
+/// Build the sky of level `level`, if it has one, before it is needed: on one
+/// background thread, which leaves the other cores to the game. Should the
+/// level start before it is done, [`sky`] waits for the rest of it.
+pub fn prepare_sky(level: usize) -> Option<std::thread::JoinHandle<()>> {
+    let id = THEMES.get(level)?.sky?;
+    if SKIES[id].get().is_some() {
+        return None;
+    }
+    let build = move || {
+        SKIES[id].get_or_init(|| build_sky(id, 1));
+    };
+    // No thread, no head start: the level builds the sky itself.
+    std::thread::Builder::new().name("sky".into()).spawn(build).ok()
 }
 
 impl Textures {

@@ -383,6 +383,21 @@ fn every_sky_is_built_and_distinct() {
 }
 
 #[test]
+fn a_sky_can_be_built_ahead_of_its_level() {
+    // The same picture however many threads paint it.
+    for id in 0..SKY_COUNT {
+        assert!(build_sky(id, 1) == build_sky(id, 7), "sky {id}");
+    }
+    for level in 0..LEVEL_COUNT + 1 {
+        if let Some(t) = prepare_sky(level) {
+            t.join().unwrap();
+        }
+        // Ready now, or there is nothing to build: no indoor sky, no level 10.
+        assert!(prepare_sky(level).is_none(), "level {level}");
+    }
+}
+
+#[test]
 fn a_sky_joins_up_behind_you() {
     // The panorama wraps, so its last column has to run on into its first
     // no more abruptly than any column runs into the next.
