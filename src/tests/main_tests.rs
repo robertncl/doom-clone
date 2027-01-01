@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::constants::*;
-use crate::{apply_input, bot_status, parse_args, run, run_headless, shot_game, write_ppm, Args};
+use crate::{apply_input, bot_status, parse_args, play_game, run, run_headless, shot_game, write_ppm, Args};
 
 fn argv(items: &[&str]) -> Vec<String> {
     std::iter::once("doom".to_string()).chain(items.iter().map(|s| s.to_string())).collect()
@@ -342,4 +342,11 @@ fn shot_cameras_that_are_not_real_places_are_ignored() {
     }
     // Just off the map stays allowed: it is a useful renderer check.
     assert_eq!(parse_args(&argv(&["--shot-pos", "-5,20"])).shot_pos, Some((-5.0, 20.0)));
+}
+
+#[test]
+fn only_a_human_run_saves_its_scores() {
+    let headless = Args { headless: true, ..Args::default() };
+    assert!(play_game(&headless).save_scores);
+    assert!(!play_game(&Args { bot: true, ..headless }).save_scores, "the demo must not fill the player's table");
 }
