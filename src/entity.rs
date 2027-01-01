@@ -336,6 +336,7 @@ impl Game {
         self.spawn_blood(ex, ey, 8);
         if hp <= 0 {
             self.enemies[i].alive = false;
+            self.enemies[i].dying = DEATH_TIME;
             self.spawn_blood(ex, ey, 14);
             self.score += EN_SCORE[kind as usize];
             self.audio.play(SND_DEATH);
@@ -622,6 +623,9 @@ impl Game {
         }
         for f in self.flashes.iter_mut() {
             f.life -= dt;
+        }
+        for e in self.enemies.iter_mut().filter(|e| e.dying > 0.0) {
+            e.dying -= dt;
         }
         // L cycles the language anywhere — title screen, play or game over.
         if self.key_edge[K_LANG] {

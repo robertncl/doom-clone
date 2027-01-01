@@ -1447,11 +1447,16 @@ impl Game {
         // billboard about its feet so a baron towers instead of sinking.
         let size = base_h * EN_SCALE[e.kind as usize];
         let feet = self.feet(base_h);
-        out.push(self.shadow(screen_x, feet, size * 0.26, tx));
-        let alpha = if e.kind == EN_WRAITH { 184 } else { 256 };
+        // Killed, it drops to the floor, spreading as it goes, and fades out
+        // over the second half of the fall.
+        let left = if e.alive { 1.0 } else { (e.dying / DEATH_TIME).clamp(0.0, 1.0) };
+        let (w, h) = (size * (1.3 - 0.3 * left), size * (0.15 + 0.85 * left * (2.0 - left)));
+        let fade = (left * 2.0).min(1.0);
+        out.push(self.shadow(screen_x, feet, size * 0.26 * fade, tx));
+        let alpha = (if e.kind == EN_WRAITH { 184.0 } else { 256.0 } * fade) as u32;
         let (period, frames) = ENEMY_ANIM[e.kind as usize];
         let raster = &bank().enemies[e.kind as usize][anim_frame(period, frames, e.anim)];
-        out.extend(self.blit(raster, screen_x - size / 2.0, feet - size, size, size, tx, self.sprite_lit(e.x, e.y, tx), e.hit_flash > 0.0, alpha));
+        out.extend(self.blit(raster, screen_x - w / 2.0, feet - h, w, h, tx, self.sprite_lit(e.x, e.y, tx), e.hit_flash > 0.0, alpha));
     }
 
     fn barrel_items(&self, b: Barrel, out: &mut Vec<Item>) {
@@ -1551,7 +1556,7 @@ impl Game {
             n += 1;
         };
         for (i, e) in self.enemies.iter().enumerate() {
-            if e.alive || e.hit_flash > 0.0 {
+            if e.alive || e.dying > 0.0 {
                 push(e.x, e.y, 0, i);
             }
         }

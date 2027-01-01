@@ -397,6 +397,7 @@ fn damaging_an_enemy_scores_only_on_the_kill() {
     assert!(g.enemies[0].hit_flash > 0.0);
     g.damage_enemy(0, 99);
     assert!(!g.enemies[0].alive);
+    assert_eq!(g.enemies[0].dying, DEATH_TIME, "it starts to fall");
     assert_eq!(g.score, EN_SCORE[EN_BARON as usize]);
 
     // A corpse can't be scored twice.

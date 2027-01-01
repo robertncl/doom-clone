@@ -110,12 +110,22 @@ fn a_hit_enemy_flashes_white() {
 }
 
 #[test]
-fn a_dying_enemy_still_draws_while_its_flash_lasts() {
-    let mut g = corridor();
-    put_enemy(&mut g, 0, 5.0, 8.0, EN_GRUNT);
-    g.enemies[0].alive = false;
-    g.enemies[0].hit_flash = 0.1;
-    assert!(sprite_pixels(&mut g) > 500, "the death frame should still be visible");
+fn a_killed_enemy_falls_to_the_floor_and_fades() {
+    // Pixels drawn for a dead grunt with this much of its fall and flash left.
+    let fallen = |dying: f64, hit_flash: f64| {
+        let mut g = corridor();
+        put_enemy(&mut g, 0, 5.0, 8.0, EN_GRUNT);
+        g.enemies[0].alive = false;
+        g.enemies[0].dying = dying;
+        g.enemies[0].hit_flash = hit_flash;
+        sprite_pixels(&mut g)
+    };
+    let drawn = [1.0, 0.6, 0.3, 0.1].map(|left| fallen(DEATH_TIME * left, 0.0));
+    assert!(drawn[0] > 500, "it starts at full size: {drawn:?}");
+    assert!(drawn.windows(2).all(|w| w[1] < w[0]) && drawn[3] > 0, "and shrinks away: {drawn:?}");
+    // Gone at the end, even if the flash of the last hit never ran out (the
+    // player died in the same moment, which stops the enemies' clocks).
+    assert_eq!(fallen(0.0, 0.1), 0);
 }
 
 #[test]

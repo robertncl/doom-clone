@@ -73,6 +73,8 @@ pub const EN_IMP: i32 = 1;
 pub const EN_WRAITH: i32 = 2;
 pub const EN_BARON: i32 = 3;
 pub const EN_KIND_MAX: usize = 4;
+/// How long a killed enemy takes to fall and fade, in seconds.
+pub const DEATH_TIME: f64 = 0.5;
 
 /// Per-kind enemy tuning, indexed by `EN_*`: spawn hit points, kill score, and
 /// billboard scale relative to a grunt (the baron is a head taller, the wraith
