@@ -396,6 +396,7 @@ fn run_windowed(g: &mut Game, bot: bool, max_frames: i64) -> u64 {
     let mut prev = Instant::now();
     let mut frames = 0u64;
     let mut prev_down = [false; K_COUNT];
+    let mut shown_level = -1;
 
     while g.running && window.is_open() {
         let mut down = [false; K_COUNT];
@@ -418,6 +419,13 @@ fn run_windowed(g: &mut Game, bot: bool, max_frames: i64) -> u64 {
         window
             .update_with_buffer(&g.pixels, g.fb_w, g.fb_h)
             .unwrap();
+
+        // Once a level is on screen, get the next one's sky ready. Building it
+        // at the level change held up that frame by some 15 ms.
+        if g.level != shown_level {
+            shown_level = g.level;
+            textures::prepare_sky(g.level as usize + 1);
+        }
 
         frames += 1;
         if max_frames > 0 && frames >= max_frames as u64 {
