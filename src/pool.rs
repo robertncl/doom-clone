@@ -22,6 +22,9 @@
 //! helpers, and either call could then return while a helper was still using
 //! the closure it had lent.
 
+// Denied everywhere else (see Cargo.toml).
+#![allow(unsafe_code)]
+
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
