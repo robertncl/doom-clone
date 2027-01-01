@@ -23,6 +23,7 @@ use crate::lighting::*;
 use crate::pool::Pool;
 use crate::sprites::Item;
 use crate::textures::*;
+use crate::theme::FLAT_LAVA;
 use std::sync::{Mutex, OnceLock};
 
 /// Floor rows sample the lightmap every `SPAN` logical pixels and interpolate
@@ -181,6 +182,8 @@ pub struct View<'a> {
     /// open.
     span_bot: [(i32, i32); SPANS],
     span_top: [(i32, i32); SPANS],
+    /// How far the lava has flowed, in cells, or `None` on a level without any.
+    lava: Option<(f64, f64)>,
     px: f64,
     py: f64,
     /// Ray through the middle of column 0, and the span across all `w`.
@@ -214,6 +217,13 @@ pub(crate) fn aniso_filter(step: f64, spread: f64, max_taps_log2: u32) -> (usize
     } else {
         (level, taps_log2)
     }
+}
+
+/// How far lava has crept at time `t`, in cells (and so in whole textures,
+/// which makes 0 and 1 the same place). A slow flow that wanders from side to
+/// side, so it doesn't look like a conveyor belt.
+pub(crate) fn lava_drift(t: f64) -> (f64, f64) {
+    ((t * 0.035 + 0.06 * (t * 0.31).sin()).rem_euclid(1.0), (t * 0.021 + 0.05 * (t * 0.43).cos()).rem_euclid(1.0))
 }
 
 /// Angle of each column's ray relative to the view direction, for a
@@ -397,6 +407,13 @@ impl View<'_> {
         let dqv = (q * self.span_y / w as f64 * ts) as i64;
         let texes = if is_floor { &self.floor_tex[level] } else { &self.ceil_tex[level] };
 
+        // Lava cells show their texture shifted by how far it has flowed.
+        let flow = self.lava.filter(|_| is_floor).map(|(x, y)| ((x * ts) as i64, (y * ts) as i64));
+        let flowed = |p: FlatPx, cell: usize| match flow {
+            Some((u, v)) if self.env.floor_flat[cell] == FLAT_LAVA as u8 => FlatPx { u: p.u + u, v: p.v + v, ..p },
+            _ => p,
+        };
+
         let vis = self.env.fog_vis(row_dist);
         let glow = if is_floor { self.env.flicker[LAYER_LAVA] } else { 1.0 };
         let base = self.env.lit([0; 3], vis, glow);
@@ -458,6 +475,7 @@ impl View<'_> {
                 // Naming the counts gets each its own loop, compiled for just
                 // that many taps, which is most of what this path saves.
                 let tex = texes[first];
+                let p = flowed(p, first);
                 match taps_log2 {
                     0 => p.paint_run(&step, row, tex, bits, 0, &base),
                     1 => p.paint_run(&step, row, tex, bits, 1, &base),
@@ -467,7 +485,8 @@ impl View<'_> {
             } else {
                 for (i, px) in row.iter_mut().enumerate() {
                     if all_open || !covered(xs + i) {
-                        *px = p.paint(texes[cell(p.u, p.v)], bits, taps_log2, &base);
+                        let c = cell(p.u, p.v);
+                        *px = flowed(p, c).paint(texes[c], bits, taps_log2, &base);
                     }
                     p.advance(&step);
                 }
@@ -740,6 +759,7 @@ impl Game {
             h,
             span_bot,
             span_top,
+            lava: env.floor_flat.contains(&(FLAT_LAVA as u8)).then(|| lava_drift(self.global_time)),
             scale: self.scale,
             cols: &self.cols,
             top: &self.wall_top,

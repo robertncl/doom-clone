@@ -117,6 +117,23 @@ fn fbm(x: i32, y: i32, cell: i32) -> f64 {
     (vnoise(x, y, cell) - 128.0) + (vnoise(x + 99, y + 33, (cell / 2).max(2)) - 128.0) * 0.5
 }
 
+/// [`fbm`] for a texture that has to join up with itself: a coarse octave of
+/// `cells` lattice steps across the texture and a half-amplitude one of `fine`,
+/// both wrapping at its edges. Same range as `fbm`.
+fn tiling_fbm(u: i32, v: i32, cells: i32, fine: i32, seed: i32) -> f64 {
+    let octave = |n: i32, seed: i32| {
+        let (x, y) = ((u as f64 + 0.5) * n as f64 / TEX_SIZE as f64, (v as f64 + 0.5) * n as f64 / TEX_SIZE as f64);
+        let (gx, gy) = (x.floor(), y.floor());
+        let (sx, sy) = (smoothstep(0.0, 1.0, x - gx), smoothstep(0.0, 1.0, y - gy));
+        let h = |i: i32, j: i32| hash2(i.rem_euclid(n) + seed * 1013, j.rem_euclid(n) + seed * 7919) as f64;
+        let (gx, gy) = (gx as i32, gy as i32);
+        let top = h(gx, gy) + (h(gx + 1, gy) - h(gx, gy)) * sx;
+        let bot = h(gx, gy + 1) + (h(gx + 1, gy + 1) - h(gx, gy + 1)) * sx;
+        top + (bot - top) * sy - 128.0
+    };
+    octave(cells, seed) + octave(fine, seed + 1) * 0.5
+}
+
 /// Value noise on a continuous lattice that wraps every `period` lattice
 /// steps in X — what a sky panorama needs to join up behind the player.
 /// Returns 0..1.
@@ -874,10 +891,12 @@ fn flat_hellrock(u: i32, v: i32, s: i32) -> u32 {
     rgb(56.0 + tone + n + m, 26.0 + tone * 0.3 + n * 0.5 + m * 0.4, 22.0 + n * 0.4 + m * 0.3)
 }
 
-fn flat_lava(u: i32, v: i32, s: i32) -> u32 {
-    // Molten cells with dark crust rafts floating on them.
-    let lmottle = fbm(u + 3, v + 61, 14 * s);
-    let lfine = fbm(u + 71, v + 5, 5 * s);
+fn flat_lava(u: i32, v: i32) -> u32 {
+    // Molten cells with dark crust rafts floating on them. The pattern wraps,
+    // so a pool several cells wide is one surface, and it can drift (see
+    // `lava_drift` in render.rs) without an edge ever coming into view.
+    let lmottle = tiling_fbm(u, v, 5, 9, 3);
+    let lfine = tiling_fbm(u, v, 13, 26, 5);
     let heat = lmottle + lfine * 0.5; // ≈ -240..240
     if heat < -70.0 {
         // Cooled crust: near-black rock with a dull red underglow.
@@ -1308,7 +1327,7 @@ impl Textures {
         }));
         flats[FLAT_CEIL_LIGHT] = Some(overlay(&ceil_panel, patch_ceiling_light));
         flats[FLAT_GRATE] = Some(gen(|u, v| flat_grate(u, v, s)));
-        flats[FLAT_LAVA] = Some(gen(|u, v| flat_lava(u, v, s)));
+        flats[FLAT_LAVA] = Some(gen(flat_lava));
         flats[FLAT_BEAMS] = Some(gen(|u, v| flat_beams(u, v, s)));
         flats[FLAT_VAULT] = Some(gen(|u, v| flat_vault(u, v, s)));
         flats[FLAT_PIPES] = Some(gen(|u, v| flat_pipes(u, v, s)));

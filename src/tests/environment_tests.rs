@@ -357,6 +357,19 @@ fn floor_patches_join_their_base_seamlessly() {
 }
 
 #[test]
+fn lava_joins_up_with_itself() {
+    let t = &Textures::shared().flats[FLAT_LAVA].levels[0];
+    let n = TEX_SIZE;
+    let step = |a: u32, b: u32| [0, 8, 16].iter().map(|&s| ((a >> s) & 0xFF).abs_diff((b >> s) & 0xFF)).sum::<u32>() as f64;
+    // Mean change from column/row `i - 1` to `i`, where 0 follows the last.
+    let across = |i: usize| (0..n).map(|k| step(t[k * n + i], t[k * n + (i + n - 1) % n])).sum::<f64>() / n as f64;
+    let down = |i: usize| (0..n).map(|k| step(t[i * n + k], t[((i + n - 1) % n) * n + k])).sum::<f64>() / n as f64;
+    let inner = (1..n).map(|i| across(i).max(down(i))).fold(0.0, f64::max);
+    assert!(across(0) <= inner, "side edges: {} against {inner}", across(0));
+    assert!(down(0) <= inner, "top and bottom: {} against {inner}", down(0));
+}
+
+#[test]
 fn every_sky_is_built_and_distinct() {
     let skies: Vec<&SkyTex> = (0..SKY_COUNT).map(sky).collect();
     for (i, a) in skies.iter().enumerate() {

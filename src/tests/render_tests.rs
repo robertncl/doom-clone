@@ -10,6 +10,40 @@ fn px(g: &Game, x: usize, y: usize) -> u32 {
 }
 
 #[test]
+fn lava_flows_and_nothing_else_moves_with_it() {
+    use crate::render::{lava_drift, STAGE_ALL};
+    let mut g = open_room();
+    for row in &mut g.cur_map[1..5] {
+        row[5..8].fill(b'~');
+    }
+    g.render_frame();
+    // Without a lighting update only what reads the clock itself can change.
+    g.env.decor.clear();
+    g.render_view(STAGE_ALL);
+    let still = g.pixels.clone();
+    g.global_time += 3.0;
+    g.render_view(STAGE_ALL);
+    let (w, half) = (g.fb_w, g.fb_h / 2);
+    let moved: Vec<usize> = (0..g.view_len()).filter(|&i| g.pixels[i] != still[i]).collect();
+    assert!(moved.len() > 2000, "the lava moved: {} pixels", moved.len());
+    for i in moved {
+        // Floor rows at the distance of the pool, 2.5 to 5.5 cells ahead.
+        let dist = half as f64 / ((i / w) as f64 - half as f64 + 0.5);
+        assert!((2.3..5.7).contains(&dist), "pixel {i}, {dist} away, is not lava");
+    }
+
+    // Slow and steady, with no jump where the texture wraps.
+    for k in 0..6000 {
+        let (a, b) = (lava_drift(k as f64 / 60.0), lava_drift((k + 1) as f64 / 60.0));
+        for (p, q) in [(a.0, b.0), (a.1, b.1)] {
+            assert!((0.0..1.0).contains(&p));
+            let d = (p - q).abs();
+            assert!(d.min(1.0 - d) < 0.002, "jump of {d} at frame {k}");
+        }
+    }
+}
+
+#[test]
 fn put_pixel_writes_inside_the_frame_and_ignores_everything_outside() {
     let mut g = open_room();
     g.pixels.fill(0);
